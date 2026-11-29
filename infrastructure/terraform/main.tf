@@ -207,8 +207,10 @@ resource "aws_lambda_function" "expense_api" {
 
   environment {
     variables = {
-      TABLE_NAME = aws_dynamodb_table.expense_tracker.name
-      USER_ID    = var.user_id
+      TABLE_NAME          = aws_dynamodb_table.expense_tracker.name
+      USER_ID             = var.user_id
+      TODO_REWARD_PER_DAY = tostring(var.todo_reward_per_day)
+      TODO_OVERRIDE_PIN   = var.todo_override_pin
     }
   }
 }

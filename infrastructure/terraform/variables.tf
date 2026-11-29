@@ -21,3 +21,16 @@ variable "cognito_domain_prefix" {
   type        = string
   default     = "shri-expense-tracker-841611145026"
 }
+
+variable "todo_reward_per_day" {
+  description = "Base reward amount used to calculate household todo rewards"
+  type        = number
+  default     = 300
+}
+
+variable "todo_override_pin" {
+  description = "PIN used to override the 11 AM same-day todo cutoff"
+  type        = string
+  default     = "4146"
+  sensitive   = true
+}

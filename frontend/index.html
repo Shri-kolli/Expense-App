@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Personal Expense Tracker</title>
-    <link rel="stylesheet" href="css/style.css?v=20261122-1">
+    <title>MeenuShri App</title>
+    <link rel="stylesheet" href="css/style.css?v=20261129-1">
 </head>
 <body>
     <main id="authScreen" class="auth-screen">
@@ -19,12 +19,13 @@
     <div class="container" id="appContainer" hidden>
         <!-- Header -->
         <header>
-            <h1>💰 Personal Expense Tracker</h1>
+            <h1>💰 MeenuShri App</h1>
             <div class="header-info">
                 <span id="currentMonth"></span>
-                <button type="button" class="tab-btn todo-shortcut" data-tab="todos">✓ Todo</button>
-                <button type="button" class="btn sign-out-btn" onclick="signOut()">Sign out</button>
+                <button type="button" class="tab-btn todo-shortcut" data-tab="todos"><span class="todo-shortcut-icon" aria-hidden="true">✓</span> Todo</button>
+                <button type="button" class="tab-btn jewel-shortcut" data-tab="jewelry" aria-label="Jewellery" title="Jewellery">◇ Jewellery</button>
             </div>
+            <button type="button" class="btn sign-out-btn" onclick="signOut()">Sign out</button>
         </header>
 
         <!-- Navigation -->
@@ -63,7 +64,11 @@
 
             <section class="businesses-section" aria-labelledby="businessDashboardTitle">
                 <div class="businesses-dashboard-heading">
-                    <h2 id="businessDashboardTitle">Business income &amp; expenses</h2>
+                    <div class="business-dashboard-title-group">
+                        <h2 id="businessDashboardTitle">Business income &amp; expenses</h2>
+                        <button id="openBusinessGoals" class="business-goals-button business-goals-main" type="button"
+                                aria-label="Open business goals sheet" title="Business goals">🎯</button>
+                    </div>
                     <span id="businessDashboardMonth"></span>
                 </div>
                 <div id="businessDashboard"></div>
@@ -84,6 +89,7 @@
                 </div>
                 <div id="dailySpendingCalendar" class="daily-spending-calendar"
                      role="grid" aria-label="Daily expense totals"></div>
+                <div id="dailySpendingDetails" class="daily-spending-details" hidden></div>
             </section>
 
             <div class="recent-transactions">
@@ -95,8 +101,14 @@
         <section id="todos" class="tab-content">
             <div id="todoOverviewPage">
             <section class="todo-reward-card" aria-label="This month's rewards">
-                <h2 id="todoRewardMonth">Nov rewards</h2>
-                <div class="todo-reward-breakdown" id="todoRewardBreakdown"></div>
+                <div class="todo-reward-row">
+                    <h2 id="todoRewardMonth">Nov rewards</h2>
+                    <div class="todo-reward-breakdown" id="todoRewardBreakdown"></div>
+                </div>
+                <div class="todo-reward-row todo-reward-final">
+                    <h2 id="todoPreviousRewardMonth">Oct final</h2>
+                    <div class="todo-reward-breakdown" id="todoPreviousRewardBreakdown"></div>
+                </div>
             </section>
 
             <section class="todo-day-panel" aria-labelledby="todoDayTitle">
@@ -125,6 +137,7 @@
                             <select id="todoOwner" required>
                                 <option value="hubby">Hubby's tasks</option>
                                 <option value="wifey">Wifey's tasks</option>
+                                <option value="driver">Driver's tasks</option>
                             </select>
                         </label>
                         <label for="todoDurationDays">
@@ -184,6 +197,10 @@
                 </div>
                 <div id="todoCalendar" class="todo-calendar" role="grid" aria-label="Todo days"></div>
             </section>
+            <section class="todo-override-history" aria-labelledby="todoOverrideHistoryTitle">
+                <h2 id="todoOverrideHistoryTitle">Same-day override history</h2>
+                <div id="todoOverrideHistory"></div>
+            </section>
             </div>
 
             <section id="repeatTodosPage" class="repeat-todos-page" aria-labelledby="repeatTodosTitle" hidden>
@@ -241,6 +258,47 @@
                 </section>
             </section>
         </section>
+
+        <section id="jewelry" class="tab-content jewelry-page">
+            <div class="jewelry-page-heading">
+                <div>
+                    <div class="jewelry-title-row">
+                        <h2>Inventory</h2>
+                        <button type="button" id="jewelryEditButton" class="btn btn-primary jewelry-edit-button">Edit</button>
+                    </div>
+                    <p class="todo-muted">See where each item is kept.</p>
+                </div>
+            </div>
+            <p id="jewelryMessage" class="todo-message" role="status" hidden></p>
+            <div class="jewelry-editor-controls" id="jewelryEditorControls" hidden>
+                <button type="button" class="btn" id="jewelryAddGold">＋ Add Gold jewellery</button>
+                <button type="button" class="btn" id="jewelryAddSilver">＋ Add Silver jewellery</button>
+                <button type="button" class="btn" id="jewelryAddDiamond">＋ Add Diamond jewellery</button>
+                <button type="button" class="btn" id="jewelryAddLocation">＋ Add place</button>
+                <button type="button" class="btn btn-primary" id="jewelrySaveButton">Review changes</button>
+                <button type="button" class="btn" id="jewelryCancelButton">Cancel</button>
+            </div>
+            <div id="jewelryLocationsEditor" class="jewelry-locations-editor" hidden></div>
+            <div id="jewelrySections"></div>
+        </section>
+
+        <div id="jewelryPinModal" class="modal">
+            <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="jewelryPinTitle">
+                <button type="button" class="close" id="closeJewelryPinModal" aria-label="Close">&times;</button>
+                <h2 id="jewelryPinTitle">Unlock jewellery editing</h2>
+                <form id="jewelryPinForm">
+                    <div class="form-group">
+                        <label for="jewelryPin">PIN</label>
+                        <input type="password" id="jewelryPin" inputmode="numeric" autocomplete="current-password"
+                               required>
+                    </div>
+                    <div class="modal-actions">
+                        <button type="submit" class="btn btn-primary">Unlock</button>
+                        <button type="button" class="btn" id="cancelJewelryPin">Cancel</button>
+                    </div>
+                </form>
+            </div>
+        </div>
 
         <!-- Add Transaction Tab -->
         <div id="add-transaction" class="tab-content">
@@ -494,10 +552,76 @@
         </div>
     </div>
 
+    <div id="businessGoalsModal" class="modal">
+        <div class="modal-content business-goals-modal" role="dialog" aria-modal="true" aria-labelledby="businessGoalsTitle">
+            <button type="button" class="close" id="closeBusinessGoals" aria-label="Close">&times;</button>
+            <div class="business-goals-heading">
+                <div>
+                    <h2 id="businessGoalsTitle">Business goals</h2>
+                    <p class="todo-muted">Expand a business to add goals and action-focused weekly tasks. Plans continue through each goal's target date, and all businesses share one weekly calendar.</p>
+                </div>
+                <div class="business-goals-year-controls">
+                    <button type="button" id="businessGoalsPreviousMonth" class="calendar-nav" aria-label="Show previous month">‹</button>
+                    <strong id="businessGoalsRange"></strong>
+                    <button type="button" id="businessGoalsNextMonth" class="calendar-nav" aria-label="Show next month">›</button>
+                </div>
+            </div>
+            <div id="businessGoalsFocusLabel" class="business-goals-focus" hidden></div>
+            <div id="businessGoalsSheet" class="business-goals-sheet"></div>
+        </div>
+    </div>
+
+    <div id="businessGoalCreateModal" class="modal business-goal-create-overlay" aria-hidden="true">
+        <section class="modal-content business-goal-create-sheet" role="dialog" aria-modal="true" aria-labelledby="businessGoalCreateTitle">
+            <header class="business-goal-create-header">
+                <div class="business-goal-sheet-handle" aria-hidden="true"></div>
+                <div>
+                    <span class="business-goal-create-eyebrow" id="businessGoalCreateBusiness"></span>
+                    <h2 id="businessGoalCreateTitle">Create a goal</h2>
+                    <p>Set a clear outcome, then build it week by week.</p>
+                </div>
+                <button type="button" class="close business-goal-create-close" id="closeBusinessGoalCreate" aria-label="Close goal creation">&times;</button>
+            </header>
+            <form id="businessGoalCreateForm" class="business-goal-create-form">
+                <div class="business-goal-create-body">
+                    <section class="business-goal-create-section" aria-labelledby="businessGoalDetailsHeading">
+                        <div class="business-goal-section-heading">
+                            <span class="business-goal-section-number">01</span>
+                            <div><h3 id="businessGoalDetailsHeading">Goal details</h3><p>Choose the result you want to reach.</p></div>
+                        </div>
+                        <input type="hidden" id="businessGoalCreateBusinessId">
+                        <input type="hidden" id="businessGoalCreateMonth">
+                        <label class="business-goal-create-field">Goal title
+                            <input id="businessGoalCreateName" type="text" maxlength="500" required autocomplete="off" placeholder="e.g. Launch online ordering">
+                        </label>
+                        <label class="business-goal-create-field">Target date
+                            <input id="businessGoalCreateTarget" type="date" required>
+                        </label>
+                    </section>
+                    <section class="business-goal-create-section" aria-labelledby="businessGoalPlanHeading">
+                        <div class="business-goal-section-heading">
+                            <span class="business-goal-section-number">02</span>
+                            <div><h3 id="businessGoalPlanHeading">Weekly action plan</h3><p>Add the first steps. You can plan more weeks after creating the goal.</p></div>
+                        </div>
+                        <div id="businessGoalCreateWeeks" class="business-goal-create-weeks"></div>
+                        <button type="button" class="business-goal-add-week" id="addBusinessGoalWeek">＋ Add another week</button>
+                    </section>
+                </div>
+                <footer class="business-goal-create-footer">
+                    <span>More weekly tasks can be added anytime.</span>
+                    <div>
+                        <button type="button" class="btn" id="cancelBusinessGoalCreate">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Create goal</button>
+                    </div>
+                </footer>
+            </form>
+        </section>
+    </div>
+
     <script src="js/auth-config.js"></script>
     <script src="js/auth.js"></script>
     <script src="js/config.js"></script>
-    <script src="js/api.js?v=20261122-1"></script>
-    <script src="js/app.js?v=20261122-1"></script>
+    <script src="js/api.js?v=20261126-1"></script>
+    <script src="js/app.js?v=20261129-1"></script>
 </body>
 </html>

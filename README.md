@@ -36,7 +36,8 @@ aws configure
 - ✅ **Transaction History** - View, filter, edit, and delete any transaction
 - ✅ **Monthly Summaries** - Automatic calculation of monthly totals
 - ✅ **Household Todo List** - Shared daily lists, weekly repeat tasks, optional checkpoints, calendar history/planning, and month-to-date rewards
-- Todo rewards are calculated on the Todo page only: regular tasks qualify at 4 tasks/day and repeat tasks at 5 scheduled tasks/day; each reward is ₹100 × completed ÷ total tasks. They never change expense or income transactions.
+- Todo rewards are calculated separately for each selected month: regular tasks qualify at 4 tasks/day and repeat tasks at 5 scheduled tasks/day; each reward is the configured base amount (₹300 by default) × completed ÷ total tasks. They never change expense or income transactions or carry into another month.
+- ✅ **Jewellery Inventory** - Maintain expandable Gold, Silver, and Diamond lists by location, with PIN-gated editing and a review of changes before saving
 
 ### Your Pre-configured Categories
 

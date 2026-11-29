@@ -50,6 +50,28 @@ async function deleteCategory(categoryId) {
     return await apiRequest(API_CONFIG.endpoints.categories, 'DELETE', { categoryId });
 }
 
+// Business goals are stored separately from household Todo.
+async function getBusinessGoals() {
+    return await apiRequest('/api/business-goals');
+}
+
+async function saveBusinessGoals(month, businesses) {
+    return await apiRequest('/api/business-goals', 'PUT', { month, businesses });
+}
+
+// Jewellery inventory API
+async function getJewelryInventory() {
+    return await apiRequest('/api/jewelry');
+}
+
+async function unlockJewelry(pin) {
+    return await apiRequest('/api/jewelry/unlock', 'POST', { pin });
+}
+
+async function saveJewelryInventory(inventory, pin) {
+    return await apiRequest('/api/jewelry', 'PUT', { inventory, pin });
+}
+
 // Transactions API
 async function getTransactions(month = null, businessId = null, includeBusiness = false) {
     let endpoint = API_CONFIG.endpoints.transactions;
@@ -83,6 +105,10 @@ async function getTodosForMonth(month) {
 
 async function getTodoReward(month) {
     return await apiRequest(`/api/todos/reward?month=${encodeURIComponent(month)}`);
+}
+
+async function getTodoOverrides() {
+    return await apiRequest('/api/todos/overrides');
 }
 
 async function addTodo(todoData) {

@@ -2,23 +2,26 @@ import json
 import os
 import boto3
 import calendar
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from boto3.dynamodb.conditions import Key
 from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError
 import uuid
+from reward_config import TODO_REWARD_PER_DAY
 
 # Initialize DynamoDB
 dynamodb = boto3.resource('dynamodb')
 dynamodb_client = boto3.client('dynamodb')
 table = dynamodb.Table(os.environ['TABLE_NAME'])
 USER_ID = os.environ.get('USER_ID', 'user001')
-TODO_OWNERS = {'hubby', 'wifey'}
+TODO_OWNERS = {'hubby', 'wifey', 'driver'}
+REPEAT_TODO_OWNERS = {'hubby', 'wifey'}
 TODO_DAILY_LIMIT = 6
-TODO_REWARD_PER_DAY = Decimal('100')
 REPEAT_TODO_MINIMUM = 5
 REPEAT_DAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+TODO_OVERRIDE_PIN = os.environ.get('TODO_OVERRIDE_PIN', '4146')
+TODO_OVERRIDE_CUTOFF_HOUR = 11
 serializer = TypeSerializer()
 
 class TodoConflictError(Exception):
@@ -45,7 +48,10 @@ def cors_response(status_code, body):
 
 def lambda_handler(event, context):
     """Main Lambda handler"""
-    print(f"Event: {json.dumps(event)}")
+    log_event = event
+    if '/jewelry' in event.get('rawPath', '') and event.get('body'):
+        log_event = {**event, 'body': '[REDACTED]'}
+    print(f"Event: {json.dumps(log_event)}")
 
     # Handle OPTIONS requests for CORS
     if event.get('requestContext', {}).get('http', {}).get('method') == 'OPTIONS':
@@ -78,6 +84,13 @@ def lambda_handler(event, context):
                 category_id = body.get('categoryId')
                 return delete_category(category_id)
 
+        # Business goals (separate from household Todo)
+        elif '/business-goals' in raw_path:
+            if method == 'GET':
+                return get_business_goals()
+            if method == 'PUT':
+                return save_business_goals(body)
+
         # Transactions
         elif '/transactions' in raw_path:
             if method == 'GET':
@@ -95,6 +108,16 @@ def lambda_handler(event, context):
                 transaction_id = body.get('transactionId')
                 return delete_transaction(transaction_id)
 
+        # Jewellery inventory
+        elif '/jewelry' in raw_path:
+            if raw_path.endswith('/jewelry/unlock') and method == 'POST':
+                return unlock_jewelry(body)
+            if raw_path.endswith('/jewelry'):
+                if method == 'GET':
+                    return get_jewelry_inventory()
+                if method == 'PUT':
+                    return save_jewelry_inventory(body)
+
         # Household todos
         elif '/todos' in raw_path:
             query = event.get('queryStringParameters') or {}
@@ -102,6 +125,8 @@ def lambda_handler(event, context):
                 return get_todo_reward(query.get('month'))
             if raw_path.endswith('/todos/repeat/status') and method == 'PUT':
                 return update_repeat_todo_status(body)
+            if raw_path.endswith('/todos/overrides') and method == 'GET':
+                return get_todo_overrides()
             if raw_path.endswith('/todos/repeat'):
                 if method == 'GET':
                     if query.get('month'):
@@ -148,6 +173,106 @@ def lambda_handler(event, context):
 
 # ============= TODO FUNCTIONS =============
 
+def validate_jewelry_inventory(value):
+    if not isinstance(value, dict):
+        raise ValueError('Jewellery inventory must be an object')
+    locations = value.get('locations')
+    items = value.get('items')
+    if not isinstance(locations, list) or not isinstance(items, list):
+        raise ValueError('Jewellery items and locations must be lists')
+    if len(locations) > 100 or len(items) > 500:
+        raise ValueError('Jewellery inventory is too large')
+
+    clean_locations = []
+    location_ids = set()
+    location_names = set()
+    for location in locations:
+        if not isinstance(location, dict):
+            raise ValueError('Each jewellery location must be an object')
+        location_id = location.get('id')
+        name = location.get('name')
+        if not isinstance(location_id, str) or not location_id.strip():
+            raise ValueError('Each jewellery location needs an ID')
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+            raise ValueError('Location names must be between 1 and 100 characters')
+        if location_id in location_ids or name.strip().casefold() in location_names:
+            raise ValueError('Jewellery location IDs and names must be unique')
+        location_ids.add(location_id)
+        location_names.add(name.strip().casefold())
+        clean_locations.append({'id': location_id, 'name': name.strip()})
+
+    clean_items = []
+    item_ids = set()
+    item_names = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError('Each jewellery item must be an object')
+        item_id = item.get('id')
+        name = item.get('name')
+        location_id = item.get('locationId', '')
+        if not isinstance(item_id, str) or not item_id.strip():
+            raise ValueError('Each jewellery item needs an ID')
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 160:
+            raise ValueError('Jewellery names must be between 1 and 160 characters')
+        category = item.get('category')
+        if not isinstance(category, str) or category not in {'gold', 'silver', 'diamond'}:
+            raise ValueError('Every jewellery item must be categorized as gold, silver, or diamond')
+        amount = item.get('amount', '')
+        if amount is None:
+            amount = ''
+        if isinstance(amount, bool) or not isinstance(amount, (str, int, float, Decimal)):
+            raise ValueError('Jewellery weight or value must be a number')
+        amount = str(amount).strip()
+        if amount:
+            try:
+                parsed_amount = Decimal(amount)
+            except InvalidOperation as error:
+                raise ValueError('Jewellery weight or value must be a valid number') from error
+            if not parsed_amount.is_finite() or parsed_amount < 0 or parsed_amount > Decimal('1000000000000'):
+                raise ValueError('Jewellery weight or value must be between 0 and 1000000000000')
+        if item_id in item_ids or name.strip().casefold() in item_names:
+            raise ValueError('Jewellery item IDs and names must be unique')
+        if not isinstance(location_id, str) or not location_id or location_id not in location_ids:
+            raise ValueError('Select exactly one location for every jewellery item')
+        item_ids.add(item_id)
+        item_names.add(name.strip().casefold())
+        clean_items.append({
+            'id': item_id,
+            'name': name.strip(),
+            'locationId': location_id,
+            'category': category,
+            'amount': amount
+        })
+
+    return {'locations': clean_locations, 'items': clean_items}
+
+def unlock_jewelry(body):
+    if body.get('pin') != TODO_OVERRIDE_PIN:
+        raise ValueError('Incorrect PIN')
+    return cors_response(200, {'unlocked': True})
+
+def get_jewelry_inventory():
+    response = table.get_item(
+        Key={'PK': f'USER#{USER_ID}', 'SK': 'JEWELRY#INVENTORY'}
+    )
+    item = response.get('Item', {})
+    return cors_response(200, {
+        'locations': item.get('locations', []),
+        'items': item.get('items', [])
+    })
+
+def save_jewelry_inventory(body):
+    if body.get('pin') != TODO_OVERRIDE_PIN:
+        raise ValueError('Incorrect PIN')
+    inventory = validate_jewelry_inventory(body.get('inventory'))
+    table.put_item(Item={
+        'PK': f'USER#{USER_ID}',
+        'SK': 'JEWELRY#INVENTORY',
+        **inventory,
+        'updatedAt': datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat()
+    })
+    return cors_response(200, inventory)
+
 def validate_todo_date(value):
     """Validate a calendar date and return it in YYYY-MM-DD format."""
     try:
@@ -157,6 +282,13 @@ def validate_todo_date(value):
     if parsed.strftime('%Y-%m-%d') != value:
         raise ValueError('Todo date must be a valid YYYY-MM-DD date')
     return value
+
+def validate_business_goal_week(value):
+    """Validate a Monday date identifying a business-goal todo week."""
+    week_start = validate_todo_date(value)
+    if datetime.strptime(week_start, '%Y-%m-%d').weekday() != 0:
+        raise ValueError('Business todo weeks must start on a Monday')
+    return week_start
 
 def validate_todo_month(value):
     """Validate a calendar month and return it in YYYY-MM format."""
@@ -374,6 +506,11 @@ def get_todos(todo_date=None, month=None):
     items.sort(key=lambda item: (item.get('owner', ''), item.get('createdAt', '')))
     return cors_response(200, {'todos': items})
 
+def get_todo_overrides():
+    items = query_todos('TODOOVERRIDE#')
+    items.sort(key=lambda item: item.get('createdAt', ''), reverse=True)
+    return cors_response(200, {'overrides': items})
+
 def get_todo_reward(month):
     month = validate_todo_month(month)
     items = todos_for_month(month)
@@ -393,6 +530,8 @@ def get_todo_reward(month):
     regular_rewards = {'hubby': Decimal('0'), 'wifey': Decimal('0')}
     qualifying_days = {'hubby': 0, 'wifey': 0}
     for (_, owner), counts in daily_owner_counts.items():
+        if owner not in regular_rewards:
+            continue
         if counts['total'] >= 4:
             qualifying_days[owner] += 1
             regular_rewards[owner] += (
@@ -430,7 +569,7 @@ def get_todo_reward(month):
                 TODO_REWARD_PER_DAY * counts['completed'] / counts['total']
             )
 
-    for owner in TODO_OWNERS:
+    for owner in REPEAT_TODO_OWNERS:
         owner_rewards[owner] = regular_rewards[owner] + repeat_rewards[owner]
 
     return cors_response(200, {
@@ -449,7 +588,7 @@ def get_todo_reward(month):
 def add_repeat_todo(body):
     title = validate_todo_title(body.get('title'), 'Repeat task title')
     owner = body.get('owner')
-    if owner not in TODO_OWNERS:
+    if owner not in REPEAT_TODO_OWNERS:
         raise ValueError('Repeat task owner must be hubby or wifey')
     days = validate_repeat_days(body.get('days'))
     start_date = validate_todo_date(body.get('date'))
@@ -596,9 +735,22 @@ def add_todo(body):
     duration = validate_todo_duration(body.get('durationDays', 1))
     owner = body.get('owner')
     if owner not in TODO_OWNERS:
-        raise ValueError('Todo owner must be hubby or wifey')
+        raise ValueError('Todo owner must be hubby, wifey, or driver')
 
-    now = datetime.now().isoformat()
+    ist = timezone(timedelta(hours=5, minutes=30))
+    ist_now = datetime.now(ist)
+    is_same_day = todo_date == ist_now.strftime('%Y-%m-%d')
+    override_pin = body.get('overridePin')
+    override_used = False
+    if is_same_day and (
+        ist_now.hour > TODO_OVERRIDE_CUTOFF_HOUR
+        or (ist_now.hour == TODO_OVERRIDE_CUTOFF_HOUR and ist_now.minute >= 0)
+    ):
+        if override_pin != TODO_OVERRIDE_PIN:
+            raise TodoConflictError('Same-day todo targets cannot be added after 11:00 AM IST')
+        override_used = True
+
+    now = ist_now.isoformat()
     todo_id = str(uuid.uuid4())
     item = {
         **todo_key(todo_date, todo_id),
@@ -626,6 +778,25 @@ def add_todo(body):
             }
         }
     ])
+    if override_used:
+        override_id = str(uuid.uuid4())
+        override_item = {
+            'PK': f'USER#{USER_ID}',
+            'SK': f'TODOOVERRIDE#{ist_now.strftime("%Y%m%d%H%M%S")}#{override_id}',
+            'overrideId': override_id,
+            'todoId': todo_id,
+            'title': title,
+            'owner': owner,
+            'date': todo_date,
+            'durationDays': duration,
+            'createdAt': now
+        }
+        operations.append({
+            'Put': {
+                'TableName': table.name,
+                'Item': serialize_item(override_item)
+            }
+        })
     transact_todo_write(
         operations,
         f'{owner.title()} already has {TODO_DAILY_LIMIT} tasks on one of those days'
@@ -709,6 +880,8 @@ def update_todo(body):
     if 'extendByDays' in body:
         if body['extendByDays'] != 1:
             raise ValueError('Todos can only be extended one day at a time')
+        if duration == 1:
+            raise ValueError('Single-day todos cannot be extended')
         if duration >= 30:
             raise ValueError('Beyond 30 days not allowed')
         if todo.get('status') != 'open':
@@ -913,6 +1086,132 @@ def mark_todo_half_done(body):
     return cors_response(200, {'todo': continuation, 'originalStatus': 'half_done'})
 
 # ============= CATEGORY FUNCTIONS =============
+
+def get_business_goals():
+    """Return business goals grouped by the month they were created."""
+    months = {}
+    response = table.query(
+        KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with('BUSINESS_GOALS#')
+    )
+    for item in response.get('Items', []):
+        months[item['month']] = item.get('businesses', {})
+    while response.get('LastEvaluatedKey'):
+        response = table.query(
+            KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with('BUSINESS_GOALS#'),
+            ExclusiveStartKey=response['LastEvaluatedKey']
+        )
+        for item in response.get('Items', []):
+            months[item['month']] = item.get('businesses', {})
+    return cors_response(200, {'months': months})
+
+def save_business_goals(body):
+    month = validate_todo_month(body.get('month'))
+    businesses = body.get('businesses')
+    if not isinstance(businesses, dict) or len(businesses) > 100:
+        raise ValueError('Business goals must be an object with at most 100 businesses')
+
+    clean_businesses = {}
+    for business_id, goals in businesses.items():
+        if not isinstance(business_id, str) or not business_id.strip() or not isinstance(goals, dict):
+            raise ValueError('Each business goal entry must identify a business')
+        result = table.get_item(Key={'PK': f'USER#{USER_ID}', 'SK': f'CATEGORY#{business_id}'})
+        if result.get('Item', {}).get('type') != 'business':
+            raise ValueError('Select an existing business for each goal entry')
+
+        goal_items = goals.get('goals', [])
+        if not isinstance(goal_items, list) or len(goal_items) > 100:
+            raise ValueError('Goals must be a list with at most 100 items')
+        clean_goals = []
+        seen_goal_ids = set()
+        for goal in goal_items:
+            if not isinstance(goal, dict):
+                raise ValueError('Each goal must be an object')
+            goal_id = goal.get('id')
+            goal_text = goal.get('text')
+            created_date = validate_todo_date(goal.get('createdDate', f'{month}-01'))
+            default_target_date = f'{month}-{calendar.monthrange(int(month[:4]), int(month[5:7]))[1]:02d}'
+            target_date = validate_todo_date(goal.get('targetDate', default_target_date))
+            goal_status = goal.get('status', 'active')
+            completed_at = goal.get('completedAt')
+            extensions = goal.get('extensions', [])
+            if not isinstance(goal_id, str) or not goal_id.strip() or len(goal_id) > 100:
+                raise ValueError('Each goal needs an ID')
+            if goal_id in seen_goal_ids:
+                raise ValueError('Goal IDs must be unique')
+            if not isinstance(goal_text, str) or not goal_text.strip() or len(goal_text.strip()) > 500:
+                raise ValueError('Goal text must be between 1 and 500 characters')
+            if target_date < created_date:
+                raise ValueError('A goal target date cannot be before its start date')
+            if goal_status not in ('active', 'completed'):
+                raise ValueError('Goal status must be active or completed')
+            if not isinstance(extensions, list) or len(extensions) > 50:
+                raise ValueError('Goal extensions must be a list with at most 50 dates')
+            clean_extensions = [validate_todo_date(date) for date in extensions]
+            if completed_at is not None:
+                completed_at = validate_todo_date(completed_at)
+            seen_goal_ids.add(goal_id)
+
+            todo_items = goal.get('todos', [])
+            if not isinstance(todo_items, list) or len(todo_items) > 200:
+                raise ValueError('Each goal may have at most 200 todos')
+            clean_todos = []
+            seen_todo_ids = set()
+            for todo in todo_items:
+                if not isinstance(todo, dict):
+                    raise ValueError('Each business todo must be an object')
+                todo_id = todo.get('id')
+                todo_text = todo.get('text')
+                week_start_value = todo.get('weekStart')
+                if week_start_value is None and todo.get('date'):
+                    todo_date = validate_todo_date(todo.get('date'))
+                    todo_date_value = datetime.strptime(todo_date, '%Y-%m-%d')
+                    week_start_value = (todo_date_value - timedelta(days=todo_date_value.weekday())).strftime('%Y-%m-%d')
+                week_start = validate_business_goal_week(week_start_value)
+                if not isinstance(todo_id, str) or not todo_id.strip() or len(todo_id) > 100:
+                    raise ValueError('Each todo needs an ID')
+                if todo_id in seen_todo_ids:
+                    raise ValueError('Todo IDs must be unique within each goal')
+                if not isinstance(todo_text, str) or not todo_text.strip() or len(todo_text.strip()) > 500:
+                    raise ValueError('Todo text must be between 1 and 500 characters')
+                if week_start > target_date:
+                    raise ValueError('Business todo weeks must start on or before the goal target date')
+                created_date_value = datetime.strptime(created_date, '%Y-%m-%d')
+                created_week = (created_date_value - timedelta(days=created_date_value.weekday())).strftime('%Y-%m-%d')
+                if week_start < created_week:
+                    raise ValueError('Business todo weeks cannot be before the goal start date')
+                done = todo.get('done', False)
+                if not isinstance(done, bool):
+                    raise ValueError('Todo completion must be true or false')
+                seen_todo_ids.add(todo_id)
+                clean_todos.append({
+                    'id': todo_id,
+                    'text': todo_text.strip(),
+                    'weekStart': week_start,
+                    'done': done
+                })
+            clean_goal = {
+                'id': goal_id,
+                'text': goal_text.strip(),
+                'createdDate': created_date,
+                'targetDate': target_date,
+                'status': goal_status,
+                'extensions': clean_extensions,
+                'todos': clean_todos
+            }
+            if completed_at is not None:
+                clean_goal['completedAt'] = completed_at
+            clean_goals.append(clean_goal)
+
+        clean_businesses[business_id] = {'goals': clean_goals}
+
+    table.put_item(Item={
+        'PK': f'USER#{USER_ID}',
+        'SK': f'BUSINESS_GOALS#{month}',
+        'month': month,
+        'businesses': clean_businesses,
+        'updatedAt': datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat()
+    })
+    return cors_response(200, {'month': month, 'businesses': clean_businesses})
 
 def get_categories():
     """Get all categories"""
@@ -1248,15 +1547,22 @@ def update_transaction(body):
         raise ValueError('A transaction cannot be moved between personal and business ledgers')
     validate_transaction_category(body['categoryId'], existing['type'], business_id)
 
-    date = body.get('date', datetime.now().strftime('%Y-%m-%d'))
+    date = validate_transaction_date(body.get('date', existing.get('date', datetime.now().strftime('%Y-%m-%d'))))
     month = date[:7]
-    timestamp = sk.split('#', 2)[1]
+    old_date = existing.get('date', date)
+    old_month = existing.get('month', old_date[:7])
+    # Preserve the original GSI sort key when it exists. It is independent of
+    # the user-corrected transaction date and remains unique for this row.
+    gsi_sort_key = existing.get('GSI1SK')
+    if not gsi_sort_key:
+        # Older rows may lack the index sort key; derive it from the table key.
+        gsi_sort_key = f"TRANSACTION#{sk.split('#', 2)[1]}"
     update_expr = (
         "SET amount = :amount, categoryId = :catId, categoryName = :catName, "
-        "description = :desc, #d = :date, month = :month, "
+        "description = :desc, #d = :date, #month = :month, "
         "GSI1PK = :month_pk, GSI1SK = :month_sk"
     )
-    expr_attr_names = {'#d': 'date'}
+    expr_attr_names = {'#d': 'date', '#month': 'month'}
     expr_attr_values = {
         ':amount': Decimal(str(body['amount'])),
         ':catId': body['categoryId'],
@@ -1265,7 +1571,7 @@ def update_transaction(body):
         ':date': date,
         ':month': month,
         ':month_pk': f'USER#{USER_ID}#MONTH#{month}',
-        ':month_sk': f'TRANSACTION#{timestamp}'
+        ':month_sk': gsi_sort_key
     }
 
     table.update_item(
@@ -1275,13 +1581,21 @@ def update_transaction(body):
         ExpressionAttributeValues=expr_attr_values
     )
 
-    # Update monthly summary
-    old_month = existing.get('month', existing.get('date', date)[:7])
-    if old_month != month:
-        update_monthly_summary(old_month)
-    update_monthly_summary(month)
+    # Recalculate both months from strongly consistent base-table reads so a
+    # date change is not affected by the GSI's eventual consistency.
+    summary_updated = True
+    try:
+        update_monthly_summary(old_month, consistent_read=True)
+        if old_month != month:
+            update_monthly_summary(month, consistent_read=True)
+    except Exception as error:
+        summary_updated = False
+        print(f'Transaction saved but monthly summary refresh failed: {type(error).__name__}: {error}')
 
-    return cors_response(200, {'message': 'Transaction updated'})
+    return cors_response(200, {
+        'message': 'Transaction updated',
+        'summaryUpdated': summary_updated
+    })
 
 def delete_transaction(transaction_id):
     """Delete a transaction"""
@@ -1308,15 +1622,43 @@ def delete_transaction(transaction_id):
 
 # ============= SUMMARY FUNCTIONS =============
 
-def get_monthly_summary(month):
+def get_transactions_for_month_consistently(month):
+    """Read transaction rows from the base table for an immediately consistent month summary."""
+    transactions = []
+    response = table.query(
+        KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with('TRANSACTION#'),
+        ConsistentRead=True
+    )
+    transactions.extend(response.get('Items', []))
+    while response.get('LastEvaluatedKey'):
+        response = table.query(
+            KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with('TRANSACTION#'),
+            ConsistentRead=True,
+            ExclusiveStartKey=response['LastEvaluatedKey']
+        )
+        transactions.extend(response.get('Items', []))
+    return [txn for txn in transactions if txn.get('date', '')[:7] == month]
+
+def validate_transaction_date(value):
+    try:
+        parsed = datetime.strptime(value, '%Y-%m-%d')
+    except (TypeError, ValueError):
+        raise ValueError('Transaction date must be a valid YYYY-MM-DD date')
+    if parsed.strftime('%Y-%m-%d') != value:
+        raise ValueError('Transaction date must be a valid YYYY-MM-DD date')
+    return value
+
+def get_monthly_summary(month, consistent_read=False):
     """Get monthly summary with income, expenses, and carryover"""
     # Get all transactions for the month
-    response = table.query(
-        IndexName='GSI1',
-        KeyConditionExpression=Key('GSI1PK').eq(f'USER#{USER_ID}#MONTH#{month}') & Key('GSI1SK').begins_with('TRANSACTION#')
-    )
-
-    transactions = response.get('Items', [])
+    if consistent_read:
+        transactions = get_transactions_for_month_consistently(month)
+    else:
+        response = table.query(
+            IndexName='GSI1',
+            KeyConditionExpression=Key('GSI1PK').eq(f'USER#{USER_ID}#MONTH#{month}') & Key('GSI1SK').begins_with('TRANSACTION#')
+        )
+        transactions = response.get('Items', [])
 
     # Get all categories to check limits
     categories_response = table.query(
@@ -1396,10 +1738,10 @@ def get_monthly_summary(month):
 
     return cors_response(200, {'summary': summary})
 
-def update_monthly_summary(month):
+def update_monthly_summary(month, consistent_read=False):
     """Update monthly summary after transaction changes"""
     # Just call get_monthly_summary which recalculates and saves
-    get_monthly_summary(month)
+    get_monthly_summary(month, consistent_read=consistent_read)
 
 def get_summary_item(month):
     """Get saved summary from DynamoDB"""

@@ -91,8 +91,10 @@
 ### 5. Household Todo List ✅
 
 - ✅ Shared Hubby and Wifey lists, with up to 6 tasks per person per day
+- ✅ Add separate Driver tasks from the Salary - Driver category shortcut; Driver tasks do not affect salary transactions or household rewards
 - ✅ Choose today, a past date, or a future date; the calendar opens tasks for the selected day
 - ✅ Regular tasks can span 1–30 days, appear on each scheduled day, and track daily progress separately
+- ✅ Single-day tasks stay on their single day and can only be marked done or half done
 - ✅ Multi-day tasks can be marked done for a day or completely finished early; open tasks can be extended one day at a time on the final scheduled day, up to 30 days
 - ✅ Single-day tasks can be open, half done, or completed; multi-day tasks have separate daily done and completely finished actions
 - ✅ Marking a task half done offers an editable continuation task on a chosen date; it is never carried forward automatically
@@ -101,8 +103,24 @@
 - ✅ On the repeat-task page, tasks due today are grouped above tasks scheduled for other days
 - ✅ Repeat tasks have their own date picker and calendar for selecting the schedule’s effective date
 - ✅ Repeat task completion is tracked per scheduled day; schedule edits take effect today and future occurrences
-- ✅ Month-to-date rewards combine regular task rewards (minimum 4 tasks/day) and repeat-task rewards (minimum 5 scheduled repeat tasks/day), each prorated from ₹100 by the completed share
+- ✅ Month rewards renew separately each month and remain visible when navigating between months; regular and repeat rewards are prorated from the configured ₹300 base amount by each month's completed share
 - ✅ Reward is displayed only and is not added to expense or income transactions
+
+### Business Goals 🎯
+
+- ✅ Create multiple independent goals for each business, each with a target date
+- ✅ Keep a goal active across months until it is completed or extended
+- ✅ Add action-focused goal tasks by week, scroll through the plan until the target date, and track completion without budget fields
+- ✅ Expand each business within a month to manage multiple goals and their weekly task plans
+- ✅ Review each business's weekly todos and see all businesses together in one weekly calendar
+- ✅ When a target date is reached, mark the goal complete or extend it with a new target date while retaining extension history
+
+### Jewellery Inventory 💎
+
+- ✅ Expandable and collapsible Gold, Silver, and Diamond sections, each with a scrollable matrix of jewellery items and places
+- ✅ One current location per jewellery item, shown with a check mark
+- ✅ Add, rename, move, or remove jewellery items and places in PIN-gated edit mode
+- ✅ Review a summary of additions, removals, renames, and location changes before saving
 
 ### 6. Monthly Summary & Carryover 📅
 
