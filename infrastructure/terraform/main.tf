@@ -169,6 +169,7 @@ resource "aws_iam_role_policy" "lambda_dynamodb_policy" {
           "dynamodb:DeleteItem",
           "dynamodb:Query",
           "dynamodb:Scan",
+          "dynamodb:ConditionCheckItem",
           "dynamodb:TransactWriteItems"
         ]
         Resource = [
@@ -184,6 +185,11 @@ resource "aws_iam_role_policy" "lambda_dynamodb_policy" {
           "logs:PutLogEvents"
         ]
         Resource = "arn:aws:logs:*:*:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = "arn:aws:ssm:${var.aws_region}:*:parameter${var.balanced_life_pin_parameter_name}"
       }
     ]
   })
@@ -207,10 +213,11 @@ resource "aws_lambda_function" "expense_api" {
 
   environment {
     variables = {
-      TABLE_NAME          = aws_dynamodb_table.expense_tracker.name
-      USER_ID             = var.user_id
-      TODO_REWARD_PER_DAY = tostring(var.todo_reward_per_day)
-      TODO_OVERRIDE_PIN   = var.todo_override_pin
+      TABLE_NAME                  = aws_dynamodb_table.expense_tracker.name
+      USER_ID                     = var.user_id
+      TODO_REWARD_PER_DAY         = tostring(var.todo_reward_per_day)
+      TODO_OVERRIDE_PIN           = var.todo_override_pin
+      BALANCED_LIFE_PIN_PARAMETER = var.balanced_life_pin_parameter_name
     }
   }
 }

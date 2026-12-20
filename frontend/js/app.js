@@ -2,6 +2,7 @@
 let categories = [];
 let currentMonth = getLocalDateString(new Date()).slice(0, 7);
 let summaryCarryover = {};
+let currentSummary = null;
 let selectedTodoDate = getLocalDateString(new Date());
 let selectedCalendarDate = getLocalDateString(new Date());
 let calendarTransactions = [];
@@ -20,6 +21,14 @@ let businessGoalsFocusBusinessId = null;
 let businessGoalsDirtyMonths = new Set();
 let businessGoalsExpandedBusinesses = new Set();
 let businessGoalsSelectedWeek = getBusinessGoalWeekStart(getLocalDateString(new Date()));
+let salaryTaskSheetData = null;
+let salaryTaskSheetScope = null;
+let salaryTaskSheetDate = null;
+let peopleTaskCategories = [];
+let peopleTaskState = {};
+let peopleTaskExpanded = new Set();
+let peopleTasksActive = false;
+let businessGoalDetailContext = null;
 let businessTransactionContext = null;
 let editingTransactionBusinessId = null;
 let jewelryInventory = { locations: [], items: [] };
@@ -149,8 +158,22 @@ function setupForms() {
     document.getElementById('categoryBusiness').addEventListener('change', updateCategoryFormFields);
     document.getElementById('businessCategories').addEventListener('click', handleBusinessCategoryClick);
     document.getElementById('businessDashboard').addEventListener('click', handleBusinessCategoryClick);
-    document.getElementById('expenseCategories').addEventListener('click', handleDriverTaskShortcut);
-    document.getElementById('openBusinessGoals').addEventListener('click', () => openBusinessGoalsSheet());
+    document.getElementById('expenseCategories').addEventListener('click', handleSalaryTaskEntryClick);
+    document.getElementById('salaryTaskModal').addEventListener('click', handleSalaryTaskClick);
+    document.getElementById('salaryTaskForm').addEventListener('submit', handleSalaryTaskSubmit);
+    document.getElementById('salaryTaskType').addEventListener('change', updateSalaryTaskTypeFields);
+    document.getElementById('closeSalaryTaskSheet').addEventListener('click', closeSalaryTaskSheet);
+    document.getElementById('salaryTaskBack').addEventListener('click', closeSalaryTaskSheet);
+    document.getElementById('closePeopleTasks').addEventListener('click', closePeopleTasksPage);
+    document.getElementById('addPeopleButton').addEventListener('click', openAddPeopleDialog);
+    document.getElementById('addPeopleForm').addEventListener('submit', submitAddPeople);
+    document.getElementById('cancelAddPeople').addEventListener('click', closeAddPeopleDialog);
+    document.getElementById('peopleTasksPeopleList').addEventListener('click', handlePeopleTasksClick);
+    document.getElementById('peopleTasksPendingList').addEventListener('click', handlePeopleTasksClick);
+    document.getElementById('cancelSalaryTaskEdit').addEventListener('click', resetSalaryTaskForm);
+    document.querySelectorAll('[data-open-business-goals]').forEach(button => {
+        button.addEventListener('click', () => openBusinessGoalsSheet());
+    });
     document.getElementById('closeBusinessGoals').addEventListener('click', closeBusinessGoalsSheet);
     document.getElementById('closeBusinessGoalCreate').addEventListener('click', closeBusinessGoalCreateSheet);
     document.getElementById('cancelBusinessGoalCreate').addEventListener('click', closeBusinessGoalCreateSheet);
@@ -159,14 +182,31 @@ function setupForms() {
     });
     document.getElementById('businessGoalCreateForm').addEventListener('submit', handleBusinessGoalCreateSubmit);
     document.getElementById('addBusinessGoalWeek').addEventListener('click', () => addBusinessGoalCreateWeek());
-    document.getElementById('businessGoalsPreviousMonth').addEventListener('click', () => shiftBusinessGoalsTimeline(-1));
-    document.getElementById('businessGoalsNextMonth').addEventListener('click', () => shiftBusinessGoalsTimeline(1));
+    document.getElementById('closeBusinessGoalDetail').addEventListener('click', closeBusinessGoalDetail);
+    document.getElementById('closeBusinessGoalExtend').addEventListener('click', closeBusinessGoalExtend);
+    document.getElementById('cancelBusinessGoalExtend').addEventListener('click', closeBusinessGoalExtend);
+    document.getElementById('businessGoalDetailModal').addEventListener('click', event => {
+        if (event.target.id === 'businessGoalDetailModal') closeBusinessGoalDetail();
+    });
+    document.getElementById('businessGoalExtendModal').addEventListener('click', event => {
+        if (event.target.id === 'businessGoalExtendModal') closeBusinessGoalExtend();
+    });
+    document.getElementById('businessGoalExtendForm').addEventListener('submit', handleBusinessGoalExtendSubmit);
     document.getElementById('businessGoalsSheet').addEventListener('click', handleBusinessGoalsClick);
     document.getElementById('businessGoalsSheet').addEventListener('change', handleBusinessGoalsChange);
     document.getElementById('businessGoalsSheet').addEventListener('submit', handleBusinessGoalWeekSubmit);
     document.getElementById('leaveBusinessTransaction').addEventListener('click', clearBusinessTransactionContext);
     document.getElementById('previousMonth').addEventListener('click', () => changeDashboardMonth(-1));
     document.getElementById('nextMonth').addEventListener('click', () => changeDashboardMonth(1));
+    document.getElementById('carryover').addEventListener('click', openCarryoverEditor);
+    document.getElementById('editCarryoverButton').addEventListener('click', openCarryoverEditor);
+    document.getElementById('closeCarryoverModal').addEventListener('click', closeCarryoverEditor);
+    document.getElementById('cancelCarryoverEdit').addEventListener('click', closeCarryoverEditor);
+    document.getElementById('carryoverModal').addEventListener('click', event => {
+        if (event.target.id === 'carryoverModal') closeCarryoverEditor();
+    });
+    document.getElementById('carryoverForm').addEventListener('submit', saveCarryoverEditor);
+    document.getElementById('carryoverCategoryList').addEventListener('input', updateCarryoverDraftTotal);
     document.getElementById('dailySpendingCalendar').addEventListener('click', handleDailySpendingDayClick);
     document.getElementById('todoDate').value = selectedTodoDate;
     document.getElementById('repeatTodoDate').value = repeatTodoDate;
@@ -233,6 +273,7 @@ async function loadDashboard() {
     }
 
     const summary = summaryData.summary;
+    currentSummary = summary;
     summaryCarryover = summary.categoryCarryoverFromPrevious || {};
 
     // Update summary cards
@@ -240,6 +281,7 @@ async function loadDashboard() {
     document.getElementById('totalExpense').textContent = formatCurrency(summary.totalExpense);
     document.getElementById('currentBalance').textContent = formatCurrency(summary.currentBalance);
     document.getElementById('carryover').textContent = formatCurrency(summary.carryoverFromPrevious);
+    document.getElementById('editCarryoverButton').textContent = 'Edit categories';
 
     // Update category spending bars
     displayCategorySpending(summary.categorySpending);
@@ -255,6 +297,62 @@ async function loadDashboard() {
         renderDailySpendingCalendar([], currentMonth);
         displayRecentTransactions([]);
     }
+}
+
+function openCarryoverEditor() {
+    const eligibleCategories = categories.filter(category =>
+        category.type === 'expense' && Number(category.monthlyLimit || 0) > 0
+    );
+    const categoryList = document.getElementById('carryoverCategoryList');
+    document.getElementById('carryoverMonthLabel').textContent = formatMonthDisplay(currentMonth);
+    if (!eligibleCategories.length) {
+        categoryList.innerHTML = '<p class="empty-state">There are no budgeted expense categories to carry forward.</p>';
+    } else {
+        categoryList.innerHTML = eligibleCategories.map(category => {
+            const categoryId = escapeHtml(category.categoryId);
+            const amount = Number(summaryCarryover[category.categoryId] || 0);
+            const inputId = `carryoverAmount-${categoryId}`;
+            return `<div class="carryover-category-row">
+                <label for="${inputId}">${escapeHtml(category.icon || '')} ${escapeHtml(category.name)}</label>
+                <input id="${inputId}" type="number" step="0.01" required data-category-id="${categoryId}" value="${amount}">
+            </div>`;
+        }).join('');
+    }
+    updateCarryoverDraftTotal();
+    const modal = document.getElementById('carryoverModal');
+    modal.classList.add('active');
+    modal.setAttribute('aria-hidden', 'false');
+    modal.querySelector('input')?.focus();
+}
+
+function closeCarryoverEditor() {
+    const modal = document.getElementById('carryoverModal');
+    modal.classList.remove('active');
+    modal.setAttribute('aria-hidden', 'true');
+}
+
+function updateCarryoverDraftTotal() {
+    const amounts = [...document.querySelectorAll('#carryoverCategoryList input')].map(input => Number(input.value));
+    const total = amounts.every(Number.isFinite) ? amounts.reduce((sum, amount) => sum + amount, 0) : 0;
+    document.getElementById('carryoverDraftTotal').textContent = formatCurrency(total);
+}
+
+async function saveCarryoverEditor(event) {
+    event.preventDefault();
+    const categoryCarryover = {};
+    for (const input of document.querySelectorAll('#carryoverCategoryList input')) {
+        const amount = Number(input.value);
+        if (input.value.trim() === '' || !Number.isFinite(amount)) {
+            window.alert('Enter a valid amount for every category.');
+            input.focus();
+            return;
+        }
+        categoryCarryover[input.dataset.categoryId] = amount;
+    }
+    const result = await setMonthlyCarryover(currentMonth, categoryCarryover);
+    if (!result?.summary) return;
+    closeCarryoverEditor();
+    await loadDashboard();
 }
 
 // ================ JEWELLERY INVENTORY ================
@@ -660,8 +758,7 @@ function renderTodoTasks() {
     const container = document.getElementById('todoTasksList');
     const owners = [
         { id: 'wifey', label: 'Wifey', heart: '♡' },
-        { id: 'hubby', label: 'Hubby', heart: '♥' },
-        { id: 'driver', label: 'Driver', heart: '' }
+        { id: 'hubby', label: 'Hubby', heart: '♥' }
     ];
     document.getElementById('todoMessage').hidden = true;
 
@@ -675,7 +772,7 @@ function renderTodoTasks() {
             <section class="todo-owner-group todo-owner-${owner.id}" aria-labelledby="todo-${owner.id}-title">
                 <div class="todo-owner-heading">
                     <h3 id="todo-${owner.id}-title">${owner.label} <span aria-hidden="true">${owner.heart}</span></h3>
-                    ${owner.id !== 'driver' ? `<button type="button" class="todo-repeat-link" data-open-repeat="${owner.id}">Repeat-Todo</button>` : ''}
+                    <button type="button" class="todo-repeat-link" data-open-repeat="${owner.id}">Repeat-Todo</button>
                     <span>${completed}/${ownerTodos.length} done · ${ownerTodos.length}/6 tasks</span>
                 </div>
                 <div class="todo-owner-list">${cards}</div>
@@ -922,7 +1019,7 @@ function renderTodoOverrides(overrides) {
             <article class="todo-override-entry">
                 <div>
                     <strong>${escapeHtml(item.title)}</strong>
-                    <span>${item.owner === 'wifey' ? 'Wifey' : item.owner === 'driver' ? 'Driver' : 'Hubby'} · ${escapeHtml(item.date)}</span>
+                    <span>${item.owner === 'wifey' ? 'Wifey' : 'Hubby'} · ${escapeHtml(item.date)}</span>
                 </div>
                 <time>${escapeHtml(formatTodoDate(item.createdAt?.slice(0, 10) || item.date))}</time>
             </article>
@@ -930,13 +1027,240 @@ function renderTodoOverrides(overrides) {
         : '<p class="todo-muted">No overrides yet.</p>';
 }
 
-function handleDriverTaskShortcut(event) {
-    if (!event.target.closest('[data-driver-task]')) return;
-    document.getElementById('todoOwner').value = 'driver';
-    updateTodoAddPrompt();
-    document.querySelector('.tab-btn[data-tab="todos"]').click();
-    document.getElementById('todoTitle').focus();
-    document.getElementById('todoForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+function handleSalaryTaskEntryClick(event) {
+    const button = event.target.closest('[data-salary-task-scope]');
+    if (button) { event.preventDefault(); event.stopPropagation(); void openPeopleTasksPage(button.dataset.salaryTaskScope); }
+}
+
+function getPeopleTaskCategoryEntries() {
+    const entries = [];
+    for (const category of categories) {
+        if (category.type !== 'expense') continue;
+        const key = normalizeSalaryTaskEntryName(category.name);
+        if (key === 'salarydriver' && !category.businessId && !category.parentCategoryId) entries.push({ category, person: 'Driver', association: 'Salary Driver' });
+        const business = categories.find(item => item.categoryId === category.businessId);
+        if (key === 'prabhu' && normalizeSalaryTaskEntryName(business?.name) === 'bhutanalfarm') entries.push({ category, person: 'Prabhu', association: 'Bhutanal Farm' });
+    }
+    return entries;
+}
+
+async function openPeopleTasksPage(focusCategoryId = null) {
+    peopleTaskCategories = getPeopleTaskCategoryEntries();
+    const customPeople = await getPeopleTaskPeople();
+    if (customPeople && !customPeople.error) {
+        for (const person of customPeople.people || []) {
+            const category = categories.find(item => item.categoryId === person.categoryId);
+            if (category && !peopleTaskCategories.some(entry => entry.category.categoryId === category.categoryId)) {
+                const business = categories.find(item => item.categoryId === category.businessId);
+                peopleTaskCategories.push({ category, person: person.name, association: business?.name || category.name });
+            }
+        }
+    }
+    peopleTaskCategories.sort((a, b) => a.person.localeCompare(b.person));
+    if (!peopleTaskCategories.length) return;
+    peopleTasksActive = true;
+    document.querySelectorAll('.tab-content').forEach(el => { el.hidden = true; el.classList.remove('active'); });
+    document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+    const page = document.getElementById('peopleTasksPage'); page.hidden = false;
+    if (focusCategoryId) peopleTaskExpanded.add(focusCategoryId);
+    const date = getLocalDateString(new Date());
+    const results = await Promise.all(peopleTaskCategories.map(async entry => [entry.category.categoryId, await getSalaryTasks(entry.category.categoryId, date)]));
+    peopleTaskState = Object.fromEntries(results.filter(([, data]) => data && !data.error));
+    renderPeopleTasksPage();
+}
+
+function openAddPeopleDialog() {
+    const select = document.getElementById('newPersonCategory');
+    const used = new Set(peopleTaskCategories.map(entry => entry.category.categoryId));
+    const eligible = categories.filter(category => category.type === 'expense' && !used.has(category.categoryId));
+    select.innerHTML = eligible.map(category => {
+        const business = categories.find(item => item.categoryId === category.businessId);
+        const association = business ? `${business.name} / ${category.name}` : category.name;
+        return `<option value="${escapeHtml(category.categoryId)}">${escapeHtml(association)}</option>`;
+    }).join('');
+    if (!eligible.length) { alert('There are no unassigned expense entries. Add an expense entry first, then assign it to a person.'); return; }
+    const modal = document.getElementById('addPeopleModal'); modal.classList.add('active'); modal.setAttribute('aria-hidden', 'false');
+    document.getElementById('newPersonName').focus();
+}
+
+function closeAddPeopleDialog() {
+    const modal = document.getElementById('addPeopleModal'); modal.classList.remove('active'); modal.setAttribute('aria-hidden', 'true');
+}
+
+async function submitAddPeople(event) {
+    event.preventDefault();
+    const result = await addPeopleTaskPerson({ name: document.getElementById('newPersonName').value.trim(), categoryId: document.getElementById('newPersonCategory').value });
+    if (!result || result.error) { alert(result?.error || 'Could not add person.'); return; }
+    closeAddPeopleDialog(); document.getElementById('addPeopleForm').reset(); await openPeopleTasksPage();
+}
+
+function closePeopleTasksPage() {
+    peopleTasksActive = false;
+    document.getElementById('peopleTasksPage').hidden = true;
+    const tab = document.querySelector('.tab-btn[data-tab="dashboard"]');
+    if (tab) tab.click();
+}
+
+function getPeoplePendingTasks(entry) {
+    const data = peopleTaskState[entry.category.categoryId];
+    if (!data) return [];
+    const oneTime = (data.oneTimeTasks || []).filter(task => task.status !== 'completed').map(task => ({ ...task, taskType: 'once' }));
+    const weekly = (data.weeklyTasks || []).filter(task => task.active !== false && task.occurrenceStatus !== 'completed' && task.occurrenceStatus !== 'expired').map(task => ({ ...task, taskType: 'weekly' }));
+    return [...oneTime, ...weekly];
+}
+
+function renderPeopleTasksPage() {
+    const pending = document.getElementById('peopleTasksPendingList');
+    const people = document.getElementById('peopleTasksPeopleList');
+    pending.innerHTML = peopleTaskCategories.map(entry => {
+        const tasks = getPeoplePendingTasks(entry);
+        return `<section class="people-pending-group"><h3>${escapeHtml(entry.person)} <small>– ${tasks.length} pending</small></h3>${tasks.length ? tasks.map(task => `<button type="button" class="people-pending-task" data-people-jump="${escapeHtml(entry.category.categoryId)}"><strong>${escapeHtml(task.title)}</strong><span>${escapeHtml(entry.person)} · ${task.taskType === 'weekly' ? formatRepeatDays(task.days) : 'One-time'}</span></button>`).join('') : '<p class="todo-muted">No pending tasks.</p>'}</section>`;
+    }).join('') || '<p class="todo-muted">No people added yet.</p>';
+    people.innerHTML = peopleTaskCategories.map(entry => {
+        const id = escapeHtml(entry.category.categoryId), count = getPeoplePendingTasks(entry).length, expanded = peopleTaskExpanded.has(entry.category.categoryId);
+        return `<article class="people-task-person ${expanded ? 'is-expanded' : ''}" data-people-person="${id}"><button type="button" class="people-task-person-toggle" data-people-toggle="${id}" aria-expanded="${expanded}"><span><strong>${escapeHtml(entry.person)}</strong><small>Associated with: ${escapeHtml(entry.association)}</small></span><span class="people-task-count">${count} pending　⌄</span></button>${expanded ? `<div class="people-task-person-body"><button type="button" class="btn btn-primary btn-small" data-people-add="${id}">＋ Add Task</button><div class="people-task-inline-list">${getPeoplePendingTasks(entry).map(task => `<button type="button" class="people-pending-task" data-people-open="${id}"><strong>${escapeHtml(task.title)}</strong><span>${task.taskType === 'weekly' ? `Weekly · ${escapeHtml(formatRepeatDays(task.days))}` : 'One-time'}${task.taskType === 'weekly' && task.occurrenceStatus === 'completed' ? ' · completed today' : ''}</span></button>`).join('') || '<p class="todo-muted">No pending tasks.</p>'}</div><details><summary>Open full task list and history</summary><button type="button" class="btn" data-people-open="${id}">Manage tasks and history</button></details></div>` : ''}</article>`;
+    }).join('');
+}
+
+function handlePeopleTasksClick(event) {
+    const jump = event.target.closest('[data-people-jump]');
+    if (jump) { const id = jump.dataset.peopleJump; peopleTaskExpanded.add(id); renderPeopleTasksPage(); document.querySelector(`[data-people-person="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    const toggle = event.target.closest('[data-people-toggle]');
+    if (toggle) { const id = toggle.dataset.peopleToggle; peopleTaskExpanded.has(id) ? peopleTaskExpanded.delete(id) : peopleTaskExpanded.add(id); renderPeopleTasksPage(); return; }
+    const add = event.target.closest('[data-people-add]');
+    if (add) { const id = add.dataset.peopleAdd; openSalaryTaskSheet(id).then(() => document.getElementById('salaryTaskName').focus()); return; }
+    const open = event.target.closest('[data-people-open]');
+    if (open) openSalaryTaskSheet(open.dataset.peopleOpen);
+}
+
+async function openSalaryTaskSheet(categoryId) {
+    const category = categories.find(item => item.categoryId === categoryId);
+    if (!category) return;
+    const person = peopleTaskCategories.find(item => item.category.categoryId === categoryId);
+    salaryTaskSheetScope = categoryId;
+    salaryTaskSheetDate = getLocalDateString(new Date());
+    document.getElementById('salaryTaskTitle').textContent = `${category.icon || '🎯'} ${person?.person || category.name} tasks`;
+    document.getElementById('salaryTaskCategoryId').value = categoryId;
+    resetSalaryTaskForm();
+    await loadSalaryTaskSheet();
+    if (peopleTasksActive) document.getElementById('peopleTasksPage').hidden = true;
+    const modal = document.getElementById('salaryTaskModal');
+    modal.classList.add('active');
+    modal.setAttribute('aria-hidden', 'false');
+}
+
+async function loadSalaryTaskSheet() {
+    const data = await getSalaryTasks(salaryTaskSheetScope, salaryTaskSheetDate);
+    if (!data || data.error) return;
+    salaryTaskSheetData = data;
+    renderSalaryTaskSheet();
+    if (peopleTasksActive) {
+        const entry = peopleTaskCategories.find(item => item.category.categoryId === salaryTaskSheetScope);
+        const weekday = new Date(`${data.date}T12:00:00`).getDay();
+        const todayCode = ['sun','mon','tue','wed','thu','fri','sat'][weekday];
+        const weekly = (data.weeklySchedules || []).map(task => ({ ...task, occurrenceStatus: task.active !== false && task.days?.includes(todayCode) ? (data.weeklyTasks || []).find(item => item.taskId === task.taskId)?.occurrenceStatus || 'pending' : 'not-due' }));
+        peopleTaskState[salaryTaskSheetScope] = { ...data, weeklySchedules: weekly };
+        renderPeopleTasksPage();
+    }
+}
+
+function updateSalaryTaskTypeFields() {
+    const weekly = document.getElementById('salaryTaskType').value === 'weekly';
+    document.getElementById('salaryTaskWeekdays').hidden = !weekly;
+}
+
+function resetSalaryTaskForm() {
+    const form = document.getElementById('salaryTaskForm');
+    form.reset();
+    document.getElementById('salaryTaskCategoryId').value = salaryTaskSheetScope || '';
+    document.getElementById('salaryTaskEditId').value = '';
+    document.getElementById('salaryTaskType').value = 'once';
+    document.getElementById('salaryTaskType').disabled = false;
+    document.getElementById('saveSalaryTask').textContent = 'Add task';
+    document.getElementById('cancelSalaryTaskEdit').hidden = true;
+    updateSalaryTaskTypeFields();
+}
+
+function renderSalaryTaskSheet() {
+    const data = salaryTaskSheetData;
+    if (!data) return;
+    const oneTime = data.oneTimeTasks || [];
+    const weekly = data.weeklySchedules || [];
+    const due = new Map((data.weeklyTasks || []).map(task => [task.taskId, task]));
+    const history = [
+        ...(data.history || []).filter(item => item.status === 'completed' || item.status === 'expired')
+            .map(item => ({ ...item, historyType: 'weekly' }))
+    ].sort((a, b) => `${b.date || b.completedAt || ''}`.localeCompare(`${a.date || a.completedAt || ''}`));
+    const renderTask = (task, taskType) => {
+        const scheduledToday = taskType === 'weekly' && due.has(task.taskId);
+        const occurrenceStatus = task.occurrenceStatus || 'pending';
+        const complete = taskType === 'once' ? task.status === 'completed' : occurrenceStatus === 'completed';
+        const statusText = taskType === 'once' ? 'One-time' : `${formatRepeatDays(task.days)}${scheduledToday ? ' · today' : ''}`;
+        return `<article class="salary-task-card ${complete ? 'is-complete' : ''}" data-salary-task-id="${escapeHtml(task.taskId)}" data-salary-task-type="${taskType}">
+            <div class="salary-task-card-main"><strong>${escapeHtml(task.title)}</strong><span>${escapeHtml(statusText)}${taskType === 'weekly' && !task.active ? ' · paused' : ''}</span></div>
+            ${taskType === 'weekly' && scheduledToday ? `<button type="button" class="todo-action-button ${complete ? '' : 'todo-done-button'}" data-salary-action="${complete ? 'reopen-occurrence' : 'complete-occurrence'}">${complete ? 'Undo today' : '✓ Done today'}</button>` : ''}
+            ${taskType === 'once' ? `<button type="button" class="todo-action-button ${complete ? '' : 'todo-done-button'}" data-salary-action="${complete ? 'reopen' : 'complete'}">${complete ? 'Reopen' : '✓ Complete'}</button>` : ''}
+            ${taskType === 'weekly' ? `<button type="button" class="todo-action-button" data-salary-action="edit">Edit</button><button type="button" class="todo-action-button" data-salary-action="${task.active ? 'pause' : 'resume'}">${task.active ? 'Pause' : 'Resume'}</button>` : '<button type="button" class="todo-action-button" data-salary-action="edit">Edit</button>'}
+            <button type="button" class="todo-action-button todo-delete-button" data-salary-action="delete">Remove</button>
+        </article>`;
+    };
+    document.getElementById('salaryTaskDate').textContent = `Today · ${formatTodoDate(data.date)} · unchecked weekly tasks expire at their next selected day`;
+    document.getElementById('salaryTaskLists').innerHTML = `
+        <section><h3>One-time tasks <small>stay until completed</small></h3>${oneTime.length ? oneTime.map(task => renderTask(task, 'once')).join('') : '<p class="todo-muted">No pending one-time tasks.</p>'}</section>
+        <section><h3>Weekly recurring</h3>${weekly.length ? weekly.map(task => renderTask(task, 'weekly')).join('') : '<p class="todo-muted">No weekly tasks. Add one above.</p>'}</section>
+        <details class="salary-task-history"><summary>Completed one-time tasks (${(data.oneTimeHistory || []).length})</summary>${(data.oneTimeHistory || []).length ? data.oneTimeHistory.map(task => renderTask(task, 'once')).join('') : '<p class="todo-muted">No completed one-time tasks.</p>'}</details>
+        <details class="salary-task-history"><summary>Weekly history (${history.length})</summary>${history.length ? history.map(item => `<article class="salary-task-history-row"><span>${item.status === 'expired' ? 'Expired' : 'Completed'} · ${escapeHtml(item.taskTitle || item.title)}</span><time>${escapeHtml(formatTodoDate(item.date || item.completedAt?.slice(0, 10) || ''))}</time>${item.status === 'completed' ? `<button type="button" class="todo-action-button" data-salary-action="reopen-occurrence" data-salary-task-id="${escapeHtml(item.taskId)}" data-salary-date="${escapeHtml(item.date)}">Undo</button>` : ''}</article>`).join('') : '<p class="todo-muted">No weekly history yet.</p>'}</details>`;
+}
+
+async function handleSalaryTaskSubmit(event) {
+    event.preventDefault();
+    const categoryId = document.getElementById('salaryTaskCategoryId').value;
+    const taskId = document.getElementById('salaryTaskEditId').value;
+    const taskType = document.getElementById('salaryTaskType').value;
+    const days = [...document.querySelectorAll('[name="salaryTaskDay"]:checked')].map(input => input.value);
+    if (taskType === 'weekly' && !days.length) { alert('Select at least one weekday.'); return; }
+    const task = { categoryId, taskId, title: document.getElementById('salaryTaskName').value.trim(), taskType, days };
+    const result = taskId ? await updateSalaryTask({ ...task, action: 'edit' }) : await addSalaryTask(task);
+    if (!result) return;
+    resetSalaryTaskForm();
+    await loadSalaryTaskSheet();
+}
+
+async function handleSalaryTaskClick(event) {
+    const button = event.target.closest('[data-salary-action]');
+    if (!button) return;
+    const card = button.closest('[data-salary-task-id]');
+    const taskId = card?.dataset.salaryTaskId || button.dataset.salaryTaskId;
+    const task = [...(salaryTaskSheetData?.oneTimeTasks || []), ...(salaryTaskSheetData?.oneTimeHistory || []), ...(salaryTaskSheetData?.weeklySchedules || [])].find(item => item.taskId === taskId);
+    if (!task) return;
+    const action = button.dataset.salaryAction;
+    if (action === 'edit') {
+        document.getElementById('salaryTaskEditId').value = taskId;
+        document.getElementById('salaryTaskName').value = task.title;
+        document.getElementById('salaryTaskType').value = task.taskType;
+        document.getElementById('salaryTaskType').disabled = true;
+        document.querySelectorAll('[name="salaryTaskDay"]').forEach(input => { input.checked = task.days?.includes(input.value) || false; });
+        document.getElementById('saveSalaryTask').textContent = 'Save changes';
+        document.getElementById('cancelSalaryTaskEdit').hidden = false;
+        updateSalaryTaskTypeFields();
+        document.getElementById('salaryTaskName').focus();
+        return;
+    }
+    if (action === 'delete' && !confirm(`Remove “${task.title}” and its active schedule? Past history will remain.`)) return;
+    const body = { categoryId: salaryTaskSheetScope, taskId, action };
+    if (action === 'complete-occurrence' || action === 'reopen-occurrence') body.date = button.dataset.salaryDate || salaryTaskSheetDate;
+    const result = action === 'delete' ? await deleteSalaryTask(salaryTaskSheetScope, taskId) : await updateSalaryTask(body);
+    if (result) await loadSalaryTaskSheet();
+}
+
+function closeSalaryTaskSheet() {
+    const modal = document.getElementById('salaryTaskModal');
+    modal.classList.remove('active');
+    modal.setAttribute('aria-hidden', 'true');
+    salaryTaskSheetScope = null;
+    salaryTaskSheetData = null;
+    resetSalaryTaskForm();
+    if (peopleTasksActive) { document.getElementById('salaryTaskModal').classList.remove('active'); document.getElementById('peopleTasksPage').hidden = false; renderPeopleTasksPage(); }
 }
 
 async function handleAddTodo(event) {
@@ -963,11 +1287,8 @@ async function handleAddTodo(event) {
 }
 
 function updateTodoAddPrompt() {
-    const owner = document.getElementById('todoOwner').value;
-    document.querySelector('.todo-add-title').textContent =
-        owner === 'driver' ? 'What does the Driver need to do?' : 'What needs doing?';
-    document.getElementById('todoTitle').placeholder =
-        owner === 'driver' ? 'Add a task for the driver' : 'Add one small, doable task';
+    document.querySelector('.todo-add-title').textContent = 'What needs doing?';
+    document.getElementById('todoTitle').placeholder = 'Add one small, doable task';
 }
 
 async function openRepeatTodosPage() {
@@ -1353,7 +1674,7 @@ function updateTodoAddLimit() {
     const button = document.querySelector('#todoForm button[type="submit"]');
     const isFull = count >= 6;
     button.disabled = isFull;
-    button.textContent = isFull ? 'Daily limit reached' : owner === 'driver' ? 'Add Driver task' : 'Add task';
+    button.textContent = isFull ? 'Daily limit reached' : 'Add task';
 }
 
 function getLocalDateString(date) {
@@ -1493,6 +1814,21 @@ function renderDailySpendingDetails(date) {
     });
     const businessTotal = Object.values(businessTotals).reduce((sum, amount) => sum + amount, 0);
     const dayTotal = personalTotal + toMiniTotal + businessTotal;
+    const month = date.slice(0, 7);
+    let monthlyPersonalTotal = 0;
+    let monthlyToMiniTotal = 0;
+    let monthlyBusinessTotal = 0;
+    calendarTransactions.forEach(transaction => {
+        if (transaction.type !== 'expense' || !transaction.date?.startsWith(`${month}-`)) return;
+        const amount = Number(transaction.amount || 0);
+        if (transaction.businessId) {
+            monthlyBusinessTotal += amount;
+        } else if (toMiniRoots.has(transaction.categoryId)) {
+            monthlyToMiniTotal += amount;
+        } else {
+            monthlyPersonalTotal += amount;
+        }
+    });
     const businessRows = Object.entries(businessTotals).map(([businessId, amount]) => {
         const name = categories.find(category => category.categoryId === businessId)?.name || 'Business';
         return `<li><span>${escapeHtml(name)}</span><strong>${formatCurrency(amount)}</strong></li>`;
@@ -1507,7 +1843,15 @@ function renderDailySpendingDetails(date) {
             <article class="daily-spending-breakdown-card to-mini"><span>Meenu expenses</span><strong>${formatCurrency(toMiniTotal)}</strong></article>
             <article class="daily-spending-breakdown-card business"><span>Business expenses</span><strong>${formatCurrency(businessTotal)}</strong>
                 ${businessRows ? `<ul>${businessRows}</ul>` : ''}</article>
-        </div>`;
+        </div>
+        <section class="monthly-spending-summary" aria-label="${escapeHtml(formatMonthDisplay(month))} monthly expense summary">
+            <h4>${escapeHtml(formatMonthDisplay(month))} – Monthly Summary</h4>
+            <div class="monthly-spending-totals">
+                <div class="monthly-spending-total personal"><span>Shri</span><strong>${formatCurrency(monthlyPersonalTotal)}</strong></div>
+                <div class="monthly-spending-total to-mini"><span>Meenu</span><strong>${formatCurrency(monthlyToMiniTotal)}</strong></div>
+                <div class="monthly-spending-total business"><span>Business</span><strong>${formatCurrency(monthlyBusinessTotal)}</strong></div>
+            </div>
+        </section>`;
 }
 
 function displayCategorySpending(categorySpending) {
@@ -2046,7 +2390,7 @@ function createBusinessCard(business, view = 'category') {
                                         data-business-action="add-category" data-type="expense">＋ Category</button>
                             </div>
                         </div>
-                        ${createBusinessCategoryList(expenseCategories, transactions)}
+                        ${createBusinessCategoryList(expenseCategories, transactions, business)}
                     </section>
                 </div>
                 <section class="business-ledger">
@@ -2060,17 +2404,20 @@ function createBusinessCard(business, view = 'category') {
     `;
 }
 
-function createBusinessCategoryList(businessCategories, transactions) {
+function createBusinessCategoryList(businessCategories, transactions, business = null) {
     return businessCategories.length
         ? `<ul>${businessCategories.map(category => {
             const total = transactions
                 .filter(txn => txn.categoryId === category.categoryId)
                 .reduce((sum, txn) => sum + Number(txn.amount), 0);
+            const isPrabhuSalary = normalizeSalaryTaskEntryName(business?.name) === 'bhutanalfarm' &&
+                category.type === 'expense' && !category.parentCategoryId && normalizeSalaryTaskEntryName(category.name) === 'prabhu';
             return `
                 <li>
                     <span>${escapeHtml(category.icon)} ${escapeHtml(category.name)}</span>
                     <span>${formatCurrency(total)}</span>
                     <span class="business-category-actions">
+                        ${isPrabhuSalary ? `<button type="button" class="business-goals-button salary-task-entry" data-salary-task-scope="${escapeHtml(category.categoryId)}" aria-label="Open People and Tasks" title="People & Tasks">🎯</button>` : ''}
                         <button type="button" class="btn btn-small"
                                 onclick="editCategory('${escapeHtml(category.categoryId)}')">Edit</button>
                         <button type="button" class="btn btn-small btn-danger"
@@ -2082,44 +2429,121 @@ function createBusinessCategoryList(businessCategories, transactions) {
         : '<p class="todo-muted">No categories yet.</p>';
 }
 
+function normalizeSalaryTaskEntryName(value) {
+    return String(value || '').toLocaleLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
 async function openBusinessGoalsSheet(focusBusinessId = null) {
     businessGoalsFocusBusinessId = focusBusinessId;
-    const data = await getBusinessGoals();
-    if (!data || !data.months) return;
+    const triggers = [...document.querySelectorAll('[data-open-business-goals]')];
+    triggers.forEach(trigger => { trigger.disabled = true; });
+    let data;
+    try {
+        data = await getBusinessGoals();
+    } catch (error) {
+        console.error('Unable to load business goals', error);
+        alert('Business Goals could not be loaded. Please try again.');
+        triggers.forEach(trigger => { trigger.disabled = false; });
+        return;
+    }
+    if (!data || !data.months) {
+        triggers.forEach(trigger => { trigger.disabled = false; });
+        alert('Business Goals could not be loaded. Please try again.');
+        return;
+    }
     businessGoalsByMonth = data.months;
     businessGoalsDirtyMonths = new Set();
-    businessGoalsExpandedBusinesses = new Set(
-        getBusinessCategories().map(business => `${currentMonth}:${business.categoryId}`)
-    );
+    businessGoalsExpandedBusinesses = new Set();
     businessGoalsStartMonth = currentMonth;
     businessGoalsOpenMonth = currentMonth;
     businessGoalsSelectedWeek = getBusinessGoalWeekStart(getLocalDateString(new Date()));
+    reconcileBusinessGoalCarryover(businessGoalsSelectedWeek);
     renderBusinessGoalsSheet();
-    document.getElementById('businessGoalsModal').classList.add('active');
+    const modal = document.getElementById('businessGoalsModal');
+    modal.classList.add('active');
+    modal.setAttribute('aria-hidden', 'false');
+    modal.querySelector('.business-goals-modal')?.scrollTo(0, 0);
+    triggers.forEach(trigger => { trigger.disabled = false; });
 }
 
 function closeBusinessGoalsSheet() {
+    if (document.getElementById('businessGoalDetailModal').classList.contains('active')) closeBusinessGoalDetail();
+    if (document.getElementById('businessGoalExtendModal').classList.contains('active')) closeBusinessGoalExtend();
     if (document.getElementById('businessGoalCreateModal').classList.contains('active')) {
         closeBusinessGoalCreateSheet();
     }
     if (businessGoalsDirtyMonths.size && !window.confirm('Close without saving your business goal changes?')) return;
-    document.getElementById('businessGoalsModal').classList.remove('active');
+    const modal = document.getElementById('businessGoalsModal');
+    modal.classList.remove('active');
+    modal.setAttribute('aria-hidden', 'true');
     businessGoalsFocusBusinessId = null;
 }
 
-function openBusinessGoalCreateSheet(month, business) {
+function reconcileBusinessGoalCarryover(currentWeek = getBusinessGoalWeekStart(getLocalDateString(new Date()))) {
+    const currentDate = getLocalDateString(new Date());
+    getAllBusinessGoalEntries().forEach(({ month, goal }) => {
+        if (reconcileBusinessGoalCarryoverForEntry({ goal }, currentWeek, currentDate)) markBusinessGoalsDirty(month);
+    });
+}
+
+function getBusinessGoalTodoAppearanceWeek(todo) {
+    return todo.done || !Array.isArray(todo.carryoverWeeks) || !todo.carryoverWeeks.length ? todo.weekStart : todo.carryoverWeeks[todo.carryoverWeeks.length - 1];
+}
+
+function isBusinessGoalTodoInWeek(todo, weekStart) {
+    return todo.weekStart === weekStart || (!todo.done && Array.isArray(todo.carryoverWeeks) && todo.carryoverWeeks.includes(weekStart));
+}
+
+function reconcileBusinessGoalCarryoverForEntry(entry, currentWeek, currentDate) {
+    const { goal } = entry;
+    if (goal.status === 'completed') return false;
+    let changed = false;
+    const firstWeek = getBusinessGoalWeekStart(goal.createdDate);
+    const finalWeek = getBusinessGoalWeekStart(goal.targetDate);
+    const endDate = goal.targetDate < currentDate ? goal.targetDate : currentDate;
+    for (let week = firstWeek; week <= endDate; week = addDaysToDate(week, 7)) {
+        const pending = goal.todos.filter(todo => !todo.done && todo.weekStart <= week &&
+            (!todo.carryoverWeeks?.length || todo.carryoverWeeks[todo.carryoverWeeks.length - 1] <= week));
+        for (const todo of pending) {
+            const carryovers = Array.isArray(todo.carryoverWeeks) ? [...todo.carryoverWeeks] : [];
+            for (let carryWeek = addDaysToDate(week, 7); carryWeek <= currentWeek && carryWeek <= finalWeek; carryWeek = addDaysToDate(carryWeek, 7)) {
+                if (!carryovers.includes(carryWeek)) {
+                    carryovers.push(carryWeek);
+                    todo.carryoverWeeks = carryovers;
+                    changed = true;
+                }
+            }
+        }
+    }
+    return changed;
+}
+
+function openBusinessGoalCreateSheet(month, business, goalToEdit = null) {
     const modal = document.getElementById('businessGoalCreateModal');
     const form = document.getElementById('businessGoalCreateForm');
     form.reset();
     document.getElementById('businessGoalCreateBusiness').textContent = `${business.icon || '🏢'} ${business.name}`;
+    document.getElementById('businessGoalCreateTitle').textContent = goalToEdit ? 'Edit goal' : 'Create a goal';
+    form.querySelector('[type="submit"]').textContent = goalToEdit ? 'Save changes' : 'Create goal';
     document.getElementById('businessGoalCreateBusinessId').value = business.categoryId;
     document.getElementById('businessGoalCreateMonth').value = month;
     const today = getLocalDateString(new Date());
     const targetInput = document.getElementById('businessGoalCreateTarget');
-    targetInput.min = today;
-    targetInput.value = '';
+    targetInput.min = goalToEdit?.createdDate || today;
+    targetInput.value = goalToEdit?.targetDate || '';
+    document.getElementById('businessGoalCreateId').value = goalToEdit?.id || '';
     document.getElementById('businessGoalCreateWeeks').innerHTML = '';
-    addBusinessGoalCreateWeek(getBusinessGoalWeekStart(today));
+    if (goalToEdit) {
+        const weeks = [...new Set([...goalToEdit.todos.flatMap(todo => [todo.weekStart, ...(todo.carryoverWeeks || [])]), ...getBusinessGoalPlannerWeeks(goalToEdit)])].sort();
+        (weeks.length ? weeks : [getBusinessGoalWeekStart(today)]).forEach(week => {
+            addBusinessGoalCreateWeek(week);
+            const weekTasks = goalToEdit.todos.filter(todo => todo.weekStart === week);
+            document.getElementById('businessGoalCreateWeeks').lastElementChild.querySelector('[data-create-week-task]').value = weekTasks.map(todo => todo.text).join(', ');
+        });
+        document.getElementById('businessGoalCreateName').value = goalToEdit.text;
+    } else {
+        addBusinessGoalCreateWeek(getBusinessGoalWeekStart(today));
+    }
     modal.classList.add('active');
     modal.setAttribute('aria-hidden', 'false');
     requestAnimationFrame(() => document.getElementById('businessGoalCreateName').focus({ preventScroll: true }));
@@ -2129,6 +2553,123 @@ function closeBusinessGoalCreateSheet() {
     const modal = document.getElementById('businessGoalCreateModal');
     modal.classList.remove('active');
     modal.setAttribute('aria-hidden', 'true');
+}
+
+function closeBusinessGoalDetail() {
+    const modal = document.getElementById('businessGoalDetailModal');
+    modal.classList.remove('active');
+    modal.setAttribute('aria-hidden', 'true');
+    businessGoalDetailContext = null;
+}
+
+function closeBusinessGoalExtend() {
+    const modal = document.getElementById('businessGoalExtendModal');
+    modal.classList.remove('active');
+    modal.setAttribute('aria-hidden', 'true');
+}
+
+function openBusinessGoalExtend(month, businessId, goalId) {
+    const goal = getBusinessGoalRecord(month, businessId).goals.find(item => item.id === goalId);
+    const business = categories.find(item => item.categoryId === businessId);
+    if (!goal || !business) return;
+    document.getElementById('businessGoalExtendBusiness').textContent = `${business.icon || '🏢'} ${business.name}`;
+    document.getElementById('businessGoalExtendContext').textContent = goal.text;
+    document.getElementById('businessGoalExtendMonth').value = month;
+    document.getElementById('businessGoalExtendBusinessId').value = businessId;
+    document.getElementById('businessGoalExtendId').value = goalId;
+    const dateInput = document.getElementById('businessGoalExtendDate');
+    dateInput.min = addDaysToDate(goal.targetDate, 1);
+    dateInput.value = '';
+    const history = document.getElementById('businessGoalExtendHistory');
+    history.innerHTML = goal.extensions.length
+        ? `<strong>Previous target dates</strong><ul>${goal.extensions.map(date => `<li>${escapeHtml(formatTodoDate(date))}</li>`).join('')}</ul><span>Current target: ${escapeHtml(formatTodoDate(goal.targetDate))}</span>`
+        : `<span>Current target: ${escapeHtml(formatTodoDate(goal.targetDate))}</span>`;
+    const modal = document.getElementById('businessGoalExtendModal');
+    modal.classList.add('active');
+    modal.setAttribute('aria-hidden', 'false');
+}
+
+function handleBusinessGoalExtendSubmit(event) {
+    event.preventDefault();
+    const month = document.getElementById('businessGoalExtendMonth').value;
+    const businessId = document.getElementById('businessGoalExtendBusinessId').value;
+    const goalId = document.getElementById('businessGoalExtendId').value;
+    const goal = getBusinessGoalRecord(month, businessId).goals.find(item => item.id === goalId);
+    const targetDate = document.getElementById('businessGoalExtendDate').value;
+    if (!goal || !targetDate || targetDate <= goal.targetDate) {
+        alert('Choose a new target date after the current target date.');
+        return;
+    }
+    goal.extensions.push(goal.targetDate);
+    goal.targetDate = targetDate;
+    goal.status = 'active';
+    delete goal.completedAt;
+    markBusinessGoalsDirty(month);
+    closeBusinessGoalExtend();
+    renderBusinessGoalsSheet();
+    if (businessGoalDetailContext?.goalId === goalId) openBusinessGoalDetail(month, businessId, goalId);
+}
+
+function getBusinessGoalProgress(goal) {
+    const todos = goal.todos || [];
+    const completed = todos.filter(todo => todo.done).length;
+    return { completed, total: todos.length, percent: todos.length ? Math.round(completed / todos.length * 100) : 0 };
+}
+
+function getBusinessGoalWeeklySummary(businessId, month) {
+    const goals = getAllBusinessGoalEntries().filter(entry => entry.businessId === businessId);
+    const today = getLocalDateString(new Date());
+    const active = goals.filter(({ goal }) => goal.status !== 'completed');
+    const overdue = active.filter(({ goal }) => goal.targetDate < today).length;
+    const dueSoon = active.filter(({ goal }) => goal.targetDate >= today && goal.targetDate <= addDaysToDate(today, 30)).length;
+    const tasks = goals.flatMap(({ goal }) => goal.todos || []);
+    const done = tasks.filter(todo => todo.done).length;
+    return { overdue, dueSoon, done, total: tasks.length };
+}
+
+function openBusinessGoalDetail(month, businessId, goalId) {
+    const goal = getBusinessGoalRecord(month, businessId).goals.find(item => item.id === goalId);
+    const business = categories.find(item => item.categoryId === businessId);
+    if (!goal || !business) return;
+    businessGoalDetailContext = { month, businessId, goalId };
+    document.getElementById('businessGoalDetailBusiness').textContent = `${business.icon || '🏢'} ${business.name}`;
+    document.getElementById('businessGoalDetailTitle').textContent = goal.text;
+    const progress = getBusinessGoalProgress(goal);
+    document.getElementById('businessGoalDetailSummary').textContent = `${goal.status === 'completed' ? 'Completed' : 'Target ' + formatTodoDate(goal.targetDate)} · ${progress.completed} of ${progress.total} tasks done`;
+    const allWeeks = [...new Set([...(goal.todos || []).flatMap(todo => [todo.weekStart, ...(todo.carryoverWeeks || [])]), ...getBusinessGoalPlannerWeeks(goal)])].sort();
+    const weekCap = getBusinessGoalWeekStart(addDaysToDate(goal.targetDate, 6));
+    const weeks = allWeeks.filter(week => week <= weekCap);
+    const otherWeekGroups = new Map();
+    allWeeks.filter(week => week > weekCap).forEach(week => {
+        const year = week.slice(0, 4);
+        const key = `${year}-later`;
+        if (!otherWeekGroups.has(key)) otherWeekGroups.set(key, []);
+        otherWeekGroups.get(key).push(week);
+    });
+    const currentWeek = businessGoalsSelectedWeek;
+    const weekMarkup = weeks.map(weekStart => {
+        const todos = (goal.todos || []).filter(todo => isBusinessGoalTodoInWeek(todo, weekStart));
+        const current = weekStart === currentWeek;
+        const editable = goal.status !== 'completed' && weekStart <= currentWeek && goal.targetDate >= getLocalDateString(new Date());
+        return `<details class="business-goal-detail-week" data-detail-week="${weekStart}" ${current || (weekStart > currentWeek && weekStart === weeks.find(week => week > currentWeek)) ? 'open' : ''}>
+            <summary><span>${current ? 'This week · ' : ''}${escapeHtml(formatBusinessGoalWeek(weekStart))}</span><small>${todos.filter(todo => todo.done).length}/${todos.length} done</small></summary>
+            <ul class="business-goal-week-list">${todos.length ? todos.map(todo => renderBusinessGoalTodo(month, businessId, goal, todo, editable, weekStart)).join('') : '<li class="business-goals-empty">No tasks planned yet.</li>'}</ul>
+            ${goal.status !== 'completed' && weekStart <= currentWeek && goal.targetDate >= getLocalDateString(new Date()) ? `<form class="business-goal-week-add" data-goal-week-form data-business-id="${escapeHtml(businessId)}" data-month="${month}" data-goal-id="${escapeHtml(goal.id)}" data-week-start="${weekStart}"><input type="text" maxlength="500" required placeholder="Add an action for this week" aria-label="Add an action for week of ${escapeHtml(formatBusinessGoalWeek(weekStart))}"><button type="submit" class="btn btn-small">＋ Add task</button></form>` : ''}
+        </details>`;
+    }).join('');
+    const laterMarkup = [...otherWeekGroups.entries()].map(([key, groupWeeks]) => {
+        const rows = groupWeeks.flatMap(week => (goal.todos || []).filter(todo => todo.weekStart === week)
+            .map(todo => `<li class="business-goal-week-task ${todo.done ? 'done' : ''}"><span>${escapeHtml(todo.text)}</span><small>${escapeHtml(formatBusinessGoalWeek(week))}</small></li>`)).join('');
+        return `<details class="business-goal-detail-week"><summary><span>${escapeHtml(key.slice(0, 4))} · after target (${groupWeeks.length} weeks)</span></summary><ul class="business-goal-week-list">${rows}</ul></details>`;
+    }).join('');
+    const extensions = goal.extensions.length ? `<section class="business-goal-detail-history"><strong>Target date history</strong><ol>${goal.extensions.map(date => `<li>${escapeHtml(formatTodoDate(date))}</li>`).join('')}<li>Current · ${escapeHtml(formatTodoDate(goal.targetDate))}</li></ol></section>` : '';
+    document.getElementById('businessGoalDetailBody').innerHTML = `<div class="business-goal-detail-progress"><div><span>Task progress</span><strong>${progress.percent}%</strong></div><progress max="100" value="${progress.percent}"></progress><small>${progress.completed} of ${progress.total} weekly actions complete</small></div>
+        <div class="business-goal-detail-actions">${goal.status === 'completed' ? `<span class="business-goal-status is-complete">Completed ${escapeHtml(goal.completedAt || '')}</span>` : `<span class="business-goal-status is-active">In progress</span><button type="button" class="btn" data-goal-action="edit-goal" data-month="${month}" data-business-id="${escapeHtml(businessId)}" data-goal-id="${escapeHtml(goalId)}">Edit</button><button type="button" class="btn" data-goal-action="extend-goal" data-month="${month}" data-business-id="${escapeHtml(businessId)}" data-goal-id="${escapeHtml(goalId)}">Extend</button><button type="button" class="btn btn-primary" data-goal-action="complete-goal" data-month="${month}" data-business-id="${escapeHtml(businessId)}" data-goal-id="${escapeHtml(goalId)}">Mark complete</button>`}</div>
+        <h3 class="business-goal-detail-plan-heading">Weekly action plan <span>${allWeeks.length} weeks</span></h3><div class="business-goal-detail-weeks">${weekMarkup || '<p class="business-goals-empty">No weeks in this plan.</p>'}${laterMarkup}</div>${extensions}`;
+    const modal = document.getElementById('businessGoalDetailModal');
+    modal.classList.add('active');
+    modal.setAttribute('aria-hidden', 'false');
+    document.getElementById('businessGoalDetailBody').scrollTop = 0;
 }
 
 function addBusinessGoalCreateWeek(weekStart = null) {
@@ -2155,26 +2696,44 @@ function handleBusinessGoalCreateSubmit(event) {
     const business = categories.find(item => item.categoryId === businessId);
     const text = document.getElementById('businessGoalCreateName').value.trim();
     const targetDate = document.getElementById('businessGoalCreateTarget').value;
+    const editingId = document.getElementById('businessGoalCreateId').value;
     const createdDate = getLocalDateString(new Date());
-    if (!business || !text || !targetDate || targetDate < createdDate) {
-        alert('Enter a goal and choose a target date that is today or later.');
+    const existing = editingId ? getBusinessGoalRecord(month, businessId).goals.find(goal => goal.id === editingId) : null;
+    if (!business || !text || !targetDate || targetDate < (existing?.createdDate || createdDate)) {
+        alert('Enter a goal and choose a valid target date.');
         return;
     }
     const rows = Array.from(document.querySelectorAll('#businessGoalCreateWeeks .business-goal-create-week'));
-    const todos = rows.map(row => ({
-        id: crypto.randomUUID(),
-        text: row.querySelector('[data-create-week-task]').value.trim(),
-        weekStart: row.dataset.weekStart,
-        done: false
-    })).filter(todo => todo.text);
+    const todos = rows.flatMap(row => {
+        const weekStart = row.dataset.weekStart;
+        const texts = row.querySelector('[data-create-week-task]').value.split(',').map(value => value.trim()).filter(Boolean);
+        const previous = existing?.todos.filter(todo => todo.weekStart === weekStart) || [];
+        const usedIds = new Set();
+        return texts.map((text, index) => {
+            const old = previous[index] || existing?.todos.find(todo => !todo.done && !usedIds.has(todo.id) && todo.carryoverWeeks?.length && todo.text === text);
+            if (old) usedIds.add(old.id);
+            return old?.text === text ? { ...old, text } : { id: crypto.randomUUID(), text, weekStart, done: false };
+        });
+    });
+    if (existing) {
+        const plannedIds = new Set(todos.map(todo => todo.id));
+        existing.todos.filter(todo => todo.carryoverWeeks?.length || todo.done).forEach(todo => {
+            if (!plannedIds.has(todo.id)) todos.push(todo);
+        });
+    }
     if (todos.some(todo => todo.weekStart > targetDate)) {
         alert('A planned task starts after the target date. Change the target date or remove that task.');
         return;
     }
-    getBusinessGoalRecord(month, businessId).goals.push({
-        id: crypto.randomUUID(), text, createdDate, targetDate,
-        status: 'active', extensions: [], todos
-    });
+    const goals = getBusinessGoalRecord(month, businessId).goals;
+    if (existing) {
+        if (targetDate > existing.targetDate) existing.extensions.push(existing.targetDate);
+        existing.text = text;
+        existing.targetDate = targetDate;
+        existing.todos = todos;
+    } else {
+        goals.push({ id: crypto.randomUUID(), text, createdDate, targetDate, status: 'active', extensions: [], todos });
+    }
     businessGoalsExpandedBusinesses.add(`${month}:${businessId}`);
     markBusinessGoalsDirty(month);
     closeBusinessGoalCreateSheet();
@@ -2277,41 +2836,39 @@ function renderAllBusinessGoalsWeek() {
     const overdueReview = overdueGoals.length
         ? `<section class="business-goals-overdue" aria-label="Goals past their target date">
                <h3>Goal target-date check-in</h3>
-               ${overdueGoals.map(({ month, businessId, goal }) => {
+            ${overdueGoals.map(({ month, businessId, goal }) => {
                    const business = categories.find(item => item.categoryId === businessId);
                    return `<article class="business-goal-review">
-                               <strong>${escapeHtml(business?.name || 'Business')} · ${escapeHtml(goal.text)} — is this goal complete?</strong>
+                               <strong>${escapeHtml(business?.name || 'Business')} · ${escapeHtml(goal.text)} — Your goal target date has arrived. What would you like to do?</strong>
+                               <button type="button" class="btn btn-small" data-goal-action="open-goal"
+                                   data-business-id="${escapeHtml(businessId)}" data-month="${month}"
+                                   data-goal-id="${escapeHtml(goal.id)}">Review pending tasks</button>
                                <button type="button" class="btn btn-small" data-goal-action="complete-goal"
                                    data-business-id="${escapeHtml(businessId)}" data-month="${month}"
                                    data-goal-id="${escapeHtml(goal.id)}">Yes, mark complete</button>
-                               <label>New target date
-                                   <input type="date" min="${escapeHtml(addDaysToDate(goal.targetDate, 1))}"
-                                       data-goal-extension-date="${escapeHtml(goal.id)}">
-                               </label>
                                <button type="button" class="btn btn-small" data-goal-action="extend-goal"
                                    data-business-id="${escapeHtml(businessId)}" data-month="${month}"
-                                   data-goal-id="${escapeHtml(goal.id)}">No, extend goal</button>
+                                   data-goal-id="${escapeHtml(goal.id)}">Extend goal</button>
                            </article>`;
                }).join('')}
            </section>`
         : '';
     const weekTodos = goalEntries.flatMap(({ month, businessId, goal }) =>
         goal.status === 'completed' ? [] : (goal.todos || [])
-            .filter(todo => todo.weekStart === businessGoalsSelectedWeek)
+            .filter(todo => !todo.done && isBusinessGoalTodoInWeek(todo, businessGoalsSelectedWeek))
             .map(todo => ({ month, businessId, goal, todo }))
     );
     const groups = getBusinessCategories().map(business => {
         const tasks = weekTodos.filter(item => item.businessId === business.categoryId);
-        if (!tasks.length) return '';
         return `<section class="business-goals-week-business">
                     <h4>${escapeHtml(business.icon || '🏢')} ${escapeHtml(business.name)}</h4>
-                    <ul class="business-goal-week-list">${tasks.map(({ month, businessId, goal, todo }) => `
+                    ${tasks.length ? `<ul class="business-goal-week-list">${tasks.map(({ month, businessId, goal, todo }) => `
                         <li class="${todo.done ? 'done' : ''}">
                             <label><input type="checkbox" data-goal-action="toggle-todo" data-month="${month}"
                                 data-business-id="${escapeHtml(businessId)}" data-goal-id="${escapeHtml(goal.id)}"
                                 data-item-id="${escapeHtml(todo.id)}" ${todo.done ? 'checked' : ''}>
-                                <span><strong>${escapeHtml(goal.text)}:</strong> ${escapeHtml(todo.text)}</span></label>
-                        </li>`).join('')}</ul>
+                        <span><strong>${escapeHtml(goal.text)}:</strong> ${escapeHtml(todo.text)}${todo.weekStart !== businessGoalsSelectedWeek ? '<small class="business-goal-carried-label">Carried forward</small>' : ''}</span></label>
+                        </li>`).join('')}</ul>` : '<p class="business-goals-empty">No open tasks this week.</p>'}
                 </section>`;
     }).join('');
     return `${overdueReview}<section class="business-goals-all-week" aria-label="All business todos this week">
@@ -2321,38 +2878,29 @@ function renderAllBusinessGoalsWeek() {
                         <button type="button" class="calendar-nav" data-goal-action="shift-week" data-offset="-1" aria-label="Previous week">‹</button>
                         <strong>Week of ${escapeHtml(formatBusinessGoalWeek(businessGoalsSelectedWeek))}</strong>
                         <button type="button" class="calendar-nav" data-goal-action="shift-week" data-offset="1" aria-label="Next week">›</button>
-                        <button type="button" class="btn btn-primary btn-small" data-goal-action="save-all"
-                            ${businessGoalsDirtyMonths.size ? '' : 'disabled'}>Save changes</button>
+                        <span class="business-goals-week-save-status">${businessGoalsDirtyMonths.size ? 'Carryover updates need saving below.' : ''}</span>
                     </div>
                 </div>
                 <p class="business-goals-save-status" data-goals-global-status>${businessGoalsDirtyMonths.size ? 'Unsaved changes' : ''}</p>
-                <div class="business-goals-week-businesses">${groups || '<p class="business-goals-empty">No business todos scheduled for this week.</p>'}</div>
-            </section>`;
+                <div class="business-goals-week-businesses">${groups || '<p class="business-goals-empty">Add a business to get started.</p>'}</div>
+            </section><h3 class="business-goals-business-list-heading">All businesses</h3>`;
 }
 
-function shiftBusinessGoalsTimeline(offset) {
-    const tableScroller = document.querySelector('.business-goals-table-scroll');
-    const modalContent = document.querySelector('.business-goals-modal');
-    const previousScrollLeft = tableScroller?.scrollLeft || 0;
-    const previousScrollTop = modalContent?.scrollTop || 0;
-    const [year, month] = businessGoalsStartMonth.split('-').map(Number);
-    const shiftedStart = new Date(year, month - 1 + offset, 1);
-    businessGoalsStartMonth = `${shiftedStart.getFullYear()}-${String(shiftedStart.getMonth() + 1).padStart(2, '0')}`;
-    const lastMonth = getBusinessGoalsMonthAt(11);
-    if (!businessGoalsOpenMonth || businessGoalsOpenMonth < businessGoalsStartMonth || businessGoalsOpenMonth > lastMonth) {
-        businessGoalsOpenMonth = businessGoalsStartMonth;
-    }
-    renderBusinessGoalsSheet();
-
-    const nextTableScroller = document.querySelector('.business-goals-table-scroll');
-    if (nextTableScroller) nextTableScroller.scrollLeft = previousScrollLeft;
-    if (modalContent) modalContent.scrollTop = previousScrollTop;
-}
-
-function getBusinessGoalsMonthAt(offset) {
-    const [year, month] = businessGoalsStartMonth.split('-').map(Number);
-    const date = new Date(year, month - 1 + offset, 1);
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+function renderBusinessGoalCardGoal(month, business, goal) {
+    const progress = getBusinessGoalProgress(goal);
+    const thisWeek = goal.todos.find(todo => isBusinessGoalTodoInWeek(todo, businessGoalsSelectedWeek) && !todo.done) ||
+        goal.todos.find(todo => todo.weekStart === businessGoalsSelectedWeek);
+    const upcoming = goal.todos.filter(todo => getBusinessGoalTodoAppearanceWeek(todo) > businessGoalsSelectedWeek).sort((a, b) => getBusinessGoalTodoAppearanceWeek(a).localeCompare(getBusinessGoalTodoAppearanceWeek(b)))[0];
+    const focus = thisWeek || upcoming;
+    return `<article class="business-goal-card ${goal.status === 'completed' ? 'is-completed' : ''}" data-goal-id="${escapeHtml(goal.id)}">
+        <button type="button" class="business-goal-card-open" data-goal-action="open-goal" data-business-id="${escapeHtml(business.categoryId)}" data-month="${month}" data-goal-id="${escapeHtml(goal.id)}" aria-label="Open ${escapeHtml(goal.text)} goal plan">
+            <span class="business-goal-card-topline"><span class="business-goal-status ${goal.status === 'completed' ? 'is-complete' : 'is-active'}">${goal.status === 'completed' ? 'Completed' : 'In progress'}</span><span class="business-goal-target-summary">${goal.status === 'completed' ? `Done ${escapeHtml(formatTodoDate(goal.completedAt || goal.targetDate))}` : `Due ${escapeHtml(formatTodoDate(goal.targetDate))}`}</span></span>
+            <span class="business-goal-card-title">${escapeHtml(goal.text)}</span>
+            <span class="business-goal-progress"><span><small>Task progress</small><strong>${progress.completed}/${progress.total}</strong></span><progress max="100" value="${progress.percent}"></progress></span>
+            <span class="business-goal-focus"><small>${thisWeek ? 'THIS WEEK' : focus ? `UP NEXT · ${formatTodoDate(focus.weekStart)}` : 'WEEKLY FOCUS'}</small><span>${focus ? escapeHtml(focus.text) : 'Add your next action'}</span></span>
+            <span class="business-goal-card-link">View weekly plan <span aria-hidden="true">→</span></span>
+        </button>
+    </article>`;
 }
 
 function getBusinessGoalsForMonth(month, businessId) {
@@ -2379,11 +2927,17 @@ function getBusinessGoalTodosForMonth(goals, month) {
     }));
 }
 
+function getBusinessGoalLiveWeekEntries() {
+    const week = businessGoalsSelectedWeek;
+    const weekEnd = addDaysToDate(week, 6);
+    return getAllBusinessGoalEntries().filter(({ goal }) => goal.status !== 'completed' &&
+        goal.createdDate <= weekEnd && goal.targetDate >= week);
+}
+
 function renderBusinessGoalsSheet() {
     const businesses = getBusinessCategories();
     const sheet = document.getElementById('businessGoalsSheet');
-    document.getElementById('businessGoalsRange').textContent =
-        `${formatMonthDisplay(businessGoalsStartMonth)} – ${formatMonthDisplay(getBusinessGoalsMonthAt(11))}`;
+    document.getElementById('businessGoalsRange').textContent = formatMonthDisplay(businessGoalsOpenMonth || currentMonth);
     const focusBusiness = businesses.find(business => business.categoryId === businessGoalsFocusBusinessId);
     const focusLabel = document.getElementById('businessGoalsFocusLabel');
     focusLabel.hidden = !focusBusiness;
@@ -2393,37 +2947,25 @@ function renderBusinessGoalsSheet() {
         return;
     }
 
-    const monthKeys = Array.from({ length: 12 }, (_, index) => getBusinessGoalsMonthAt(index));
-    const rows = monthKeys.map(month => {
-        const monthName = formatMonthDisplay(month);
-        const monthGoals = businesses.flatMap(business =>
-            getBusinessGoalsForMonth(month, business.categoryId)
-        );
-        const monthTodos = businesses.flatMap(business =>
-            getBusinessGoalTodosForMonth(getBusinessGoalsForMonth(month, business.categoryId), month)
-        );
-        const panels = businesses.map(business => renderBusinessGoalPanel(month, business)).join('');
-        const dirty = businessGoalsDirtyMonths.has(month);
-        return `<section class="business-goals-month ${month === businessGoalsOpenMonth ? 'is-open' : ''}" data-goals-month-section="${month}">
-                    <button type="button" class="business-goals-month-toggle" data-goal-action="toggle-month"
-                            data-month="${month}" aria-expanded="${month === businessGoalsOpenMonth}">
-                        <span class="business-goals-month-name">${escapeHtml(monthName)}</span>
-                        <span class="business-goals-month-summary">${monthGoals.length} goals · ${monthTodos.length} weekly tasks</span>
-                        <span class="business-goals-month-chevron" aria-hidden="true">${month === businessGoalsOpenMonth ? '−' : '+'}</span>
-                    </button>
-                    <div class="business-goals-month-details" data-goals-month-details="${month}"
-                         ${month === businessGoalsOpenMonth ? '' : 'hidden'}>
-                        <div class="business-goals-save-row">
-                            <span class="business-goals-save-status" data-goals-status="${month}">${dirty ? 'Unsaved changes · ' : ''}${monthGoals.length} goals across ${businesses.length} businesses</span>
-                        </div>
-                        <div class="business-goals-business-panels">${panels}</div>
-                    </div>
-                </section>`;
-    }).join('');
-
-    sheet.innerHTML = `${renderAllBusinessGoalsWeek()}<div class="business-goals-month-list">${rows}</div>`;
+    const month = businessGoalsOpenMonth || currentMonth;
+    const allGoalEntries = getAllBusinessGoalEntries();
+    const monthGoals = allGoalEntries.filter(({ goal }) => goal.status === 'completed'
+        ? goal.createdDate.slice(0, 7) === month || goal.completedAt?.slice(0, 7) === month
+        : goal.createdDate.slice(0, 7) === month || goal.targetDate.slice(0, 7) === month);
+    const visibleGoals = business => allGoalEntries.filter(({ businessId }) => businessId === business.categoryId);
+    const monthTodos = allGoalEntries.flatMap(({ goal }) => (goal.todos || []).filter(todo => isBusinessGoalTodoInWeek(todo, businessGoalsSelectedWeek)));
+    const panels = businesses.map(business => renderBusinessGoalPanel(month, business, visibleGoals(business))).join('');
+    const dirty = businessGoalsDirtyMonths.size > 0;
+    const monthName = formatMonthDisplay(month);
+    const monthSection = `<section class="business-goals-month is-open" data-goals-month-section="${month}">
+        <div class="business-goals-month-toggle"><button type="button" class="calendar-nav" data-goal-action="shift-month" data-offset="-1" aria-label="Previous month">‹</button>
+        <span class="business-goals-month-name">${escapeHtml(monthName)}</span><span class="business-goals-month-summary">${monthGoals.length} goals · ${monthTodos.length} weekly tasks</span>
+        <button type="button" class="calendar-nav" data-goal-action="shift-month" data-offset="1" aria-label="Next month">›</button></div>
+        <div class="business-goals-month-details" data-goals-month-details="${month}"><div class="business-goals-save-row"><span class="business-goals-save-status" data-goals-status="${month}">${dirty ? 'Unsaved changes · ' : ''}${monthGoals.length} goals across ${businesses.length} businesses</span><button type="button" class="btn btn-primary btn-small" data-goal-action="save-all" ${dirty ? '' : 'disabled'}>Save changes</button></div>
+        <div class="business-goals-business-panels">${panels}</div></div></section>`;
+    sheet.innerHTML = `${renderAllBusinessGoalsWeek()}<div class="business-goals-month-list">${monthSection}</div>`;
     if (focusBusiness) {
-        sheet.querySelectorAll(`[data-business-id="${CSS.escape(focusBusiness.categoryId)}"]`)
+        sheet.querySelectorAll(`.business-goal-panel[data-business-id="${CSS.escape(focusBusiness.categoryId)}"]`)
             .forEach(element => element.classList.add('business-goals-focused'));
     }
 }
@@ -2438,14 +2980,14 @@ function getBusinessGoalPlannerWeeks(goal) {
     return weeks;
 }
 
-function renderBusinessGoalTodo(goalMonth, businessId, goal, todo, editable) {
+function renderBusinessGoalTodo(goalMonth, businessId, goal, todo, editable, displayWeek = todo.weekStart) {
     return `<li class="business-goal-week-task ${todo.done ? 'done' : ''}">
                 ${editable ? `<input type="checkbox" aria-label="Complete ${escapeHtml(todo.text)}"
                     data-goal-action="toggle-todo" data-business-id="${escapeHtml(businessId)}"
                     data-month="${goalMonth}" data-goal-id="${escapeHtml(goal.id)}"
                     data-item-id="${escapeHtml(todo.id)}" ${todo.done ? 'checked' : ''}>` : ''}
                 <span>${escapeHtml(todo.text)}</span>
-                <small>${escapeHtml(formatBusinessGoalWeek(todo.weekStart))}</small>
+                <small>${todo.weekStart !== displayWeek ? '<span class="business-goal-carried-label">Carried forward</span>' : ''}${escapeHtml(formatBusinessGoalWeek(todo.weekStart))}</small>
                 ${editable ? `<button type="button" class="business-goal-remove" data-goal-action="remove-todo"
                     data-business-id="${escapeHtml(businessId)}" data-month="${goalMonth}"
                     data-goal-id="${escapeHtml(goal.id)}" data-item-id="${escapeHtml(todo.id)}"
@@ -2453,76 +2995,19 @@ function renderBusinessGoalTodo(goalMonth, businessId, goal, todo, editable) {
             </li>`;
 }
 
-function renderBusinessGoalPanel(month, business) {
-    const goals = getBusinessGoalsForMonth(month, business.categoryId);
-    const todos = getBusinessGoalTodosForMonth(goals, month);
-    const businessKey = `${month}:${business.categoryId}`;
+function renderBusinessGoalPanel(month, business, goals = getBusinessGoalsForMonth(month, business.categoryId)) {
+    const todos = goals.flatMap(({ goal }) => (goal.todos || []).filter(todo => isBusinessGoalTodoInWeek(todo, businessGoalsSelectedWeek)));
+    const summary = getBusinessGoalWeeklySummary(business.categoryId, month);
+    const businessKey = business.categoryId;
     const expanded = businessGoalsExpandedBusinesses.has(businessKey);
-    const goalCards = goals.map(({ month: goalMonth, goal }) => {
-        const plannerWeeks = goal.status === 'completed' ? [] : getBusinessGoalPlannerWeeks(goal);
-        const plannerWeekSet = new Set(plannerWeeks);
-        const plannedWeeks = plannerWeeks.map(weekStart => {
-            const weekTodos = goal.todos.filter(todo => todo.weekStart === weekStart);
-            return `<section class="business-goal-week">
-                        <div class="business-goal-week-heading">
-                            <strong>${escapeHtml(formatBusinessGoalWeek(weekStart))}</strong>
-                            <span>${weekTodos.filter(todo => todo.done).length}/${weekTodos.length} done</span>
-                        </div>
-                        <ul class="business-goal-week-list">${weekTodos.length
-                            ? weekTodos.map(todo => renderBusinessGoalTodo(goalMonth, business.categoryId, goal, todo, true)).join('')
-                            : '<li class="business-goals-empty">No tasks planned yet.</li>'}</ul>
-                        <form class="business-goal-week-add" data-goal-week-form data-business-id="${escapeHtml(business.categoryId)}"
-                              data-month="${goalMonth}" data-goal-id="${escapeHtml(goal.id)}" data-week-start="${weekStart}">
-                            <input type="text" maxlength="500" required placeholder="What needs to be done this week?"
-                                   aria-label="Todo for week of ${escapeHtml(formatBusinessGoalWeek(weekStart))}">
-                            <button type="submit" class="btn btn-small">＋ Add task</button>
-                        </form>
-                    </section>`;
-        }).join('');
-        const otherTodos = goal.todos.filter(todo => !plannerWeekSet.has(todo.weekStart));
-        const otherWeeks = otherTodos.length
-            ? `<details class="business-goal-other-weeks">
-                   <summary>Other scheduled weeks (${otherTodos.length})</summary>
-                   <ul class="business-goal-week-list">${otherTodos.map(todo =>
-                       renderBusinessGoalTodo(goalMonth, business.categoryId, goal, todo, goal.status !== 'completed')
-                   ).join('')}</ul>
-               </details>`
-            : '';
-        const completedTodos = goal.status === 'completed'
-            ? `<ul class="business-goal-week-list">${goal.todos.map(todo =>
-                   renderBusinessGoalTodo(goalMonth, business.categoryId, goal, todo, false)
-               ).join('') || '<li class="business-goals-empty">No tasks were added.</li>'}</ul>`
-            : '';
-        return `<article class="business-goal-card" data-goal-id="${escapeHtml(goal.id)}">
-                    <div class="business-goal-card-heading">
-                        <div><h4>${escapeHtml(goal.text)}</h4>
-                            <span class="business-goal-target-summary">${goal.status === 'completed' ? 'Completed' : `Target ${escapeHtml(formatTodoDate(goal.targetDate))}`}</span>
-                        </div>
-                        <button type="button" class="business-goal-remove" data-goal-action="remove-goal"
-                            data-business-id="${escapeHtml(business.categoryId)}" data-month="${goalMonth}"
-                            data-goal-id="${escapeHtml(goal.id)}" aria-label="Remove goal">×</button>
-                    </div>
-                    ${goal.status === 'completed' ? '' : `<label class="business-goal-target">Target date
-                        <input type="date" min="${escapeHtml(goal.createdDate)}" value="${escapeHtml(goal.targetDate)}"
-                            data-goal-target-date data-business-id="${escapeHtml(business.categoryId)}"
-                            data-month="${goalMonth}" data-goal-id="${escapeHtml(goal.id)}">
-                    </label>`}
-                    ${goal.extensions.length ? `<p class="business-goal-extension-history">Extended from: ${goal.extensions.map(date => escapeHtml(date)).join(' · ')}</p>` : ''}
-                    ${goal.status === 'completed'
-                        ? `<p class="business-goal-completed">Completed ${escapeHtml(goal.completedAt || '')}</p>${completedTodos}`
-                        : `<h5 class="business-goal-planner-title">Weekly plan · ${plannerWeeks.length} weeks until target</h5>
-                           <p class="business-goal-planner-hint">Scroll through the weeks and add tasks toward this goal.</p>
-                           <div class="business-goal-planner">${plannedWeeks || '<p class="business-goals-empty">No planning weeks remain before this target date.</p>'}</div>
-                           ${otherWeeks}`}
-                </article>`;
-    }).join('');
+    const goalCards = goals.map(({ month: goalMonth, goal }) => renderBusinessGoalCardGoal(goalMonth, business, goal)).join('');
     return `<section class="business-goal-panel ${business.categoryId === businessGoalsFocusBusinessId ? 'business-goals-focused' : ''}"
                      data-business-id="${escapeHtml(business.categoryId)}">
                 <button type="button" class="business-goals-business-toggle" data-goal-action="toggle-business"
                         data-month="${month}" data-business-id="${escapeHtml(business.categoryId)}"
                         aria-expanded="${expanded}">
                     <span class="business-goals-business-title">${escapeHtml(business.icon || '🏢')} ${escapeHtml(business.name)}</span>
-                    <span class="business-goals-business-summary">${goals.length} goals · ${todos.length} weekly tasks</span>
+                    <span class="business-goals-business-summary">${goals.length} goals · ${todos.filter(todo => !todo.done).length} open this week · ${summary.done}/${summary.total} done${summary.overdue ? ` · ${summary.overdue} overdue` : ''}</span>
                     <span class="business-goals-month-chevron" aria-hidden="true">${expanded ? '−' : '+'}</span>
                 </button>
                 <div class="business-goals-business-content" data-goals-business-details="${businessKey}" ${expanded ? '' : 'hidden'}>
@@ -2554,27 +3039,30 @@ function handleBusinessGoalsClick(event) {
     if (!button) return;
     const action = button.dataset.goalAction;
     const month = button.dataset.month;
+    if (action === 'shift-month') {
+        const [year, monthNumber] = (businessGoalsOpenMonth || currentMonth).split('-').map(Number);
+        const shifted = new Date(year, monthNumber - 1 + Number(button.dataset.offset), 1);
+        businessGoalsOpenMonth = `${shifted.getFullYear()}-${String(shifted.getMonth() + 1).padStart(2, '0')}`;
+        businessGoalsStartMonth = businessGoalsOpenMonth;
+        renderBusinessGoalsSheet();
+        return;
+    }
     if (action === 'shift-week') {
         shiftBusinessGoalsWeek(Number(button.dataset.offset));
         return;
     }
     if (action === 'toggle-month') {
-        const details = document.querySelector(`[data-goals-month-details="${month}"]`);
-        details.hidden = !details.hidden;
-        businessGoalsOpenMonth = details.hidden ? null : month;
-        button.setAttribute('aria-expanded', String(!details.hidden));
-        button.querySelector('.business-goals-month-chevron').textContent = details.hidden ? '+' : '−';
-        button.closest('.business-goals-month').classList.toggle('is-open', !details.hidden);
         return;
     }
     if (action === 'toggle-business') {
-        const key = `${month}:${button.dataset.businessId}`;
+        const key = button.dataset.businessId;
         if (businessGoalsExpandedBusinesses.has(key)) {
             businessGoalsExpandedBusinesses.delete(key);
         } else {
             businessGoalsExpandedBusinesses.add(key);
         }
         renderBusinessGoalsSheet();
+        document.querySelector(`.business-goal-panel[data-business-id="${CSS.escape(key)}"] .business-goals-business-toggle`)?.focus({ preventScroll: true });
         return;
     }
     if (action === 'save-month' || action === 'save-all') {
@@ -2586,30 +3074,30 @@ function handleBusinessGoalsClick(event) {
         if (business) openBusinessGoalCreateSheet(month, business);
         return;
     }
+    if (action === 'open-goal') {
+        openBusinessGoalDetail(month, button.dataset.businessId, button.dataset.goalId);
+        return;
+    }
+    if (action === 'edit-goal') {
+        const goal = getBusinessGoalPanelRecord(button).goals.find(item => item.id === button.dataset.goalId);
+        const business = categories.find(item => item.categoryId === button.dataset.businessId);
+        if (goal && business) openBusinessGoalCreateSheet(month, business, goal);
+        return;
+    }
     if (action === 'complete-goal') {
         const goal = getBusinessGoalPanelRecord(button).goals.find(item => item.id === button.dataset.goalId);
+        if (goal && !window.confirm('Mark this goal complete? All weekly tasks, including unfinished tasks, will remain in its history.')) return;
         if (goal) {
             goal.status = 'completed';
             goal.completedAt = getLocalDateString(new Date());
         }
         markBusinessGoalsDirty(month);
         renderBusinessGoalsSheet();
+        if (document.getElementById('businessGoalDetailModal').classList.contains('active')) openBusinessGoalDetail(month, button.dataset.businessId, button.dataset.goalId);
         return;
     }
     if (action === 'extend-goal') {
-        const goal = getBusinessGoalPanelRecord(button).goals.find(item => item.id === button.dataset.goalId);
-        const targetDate = button.closest('.business-goal-review').querySelector('[data-goal-extension-date]').value;
-        if (!goal) return;
-        if (!targetDate || targetDate <= goal.targetDate) {
-            alert('Choose a new target date after the current target date.');
-            return;
-        }
-        goal.extensions.push(goal.targetDate);
-        goal.targetDate = targetDate;
-        goal.status = 'active';
-        delete goal.completedAt;
-        markBusinessGoalsDirty(month);
-        renderBusinessGoalsSheet();
+        openBusinessGoalExtend(month, button.dataset.businessId, button.dataset.goalId);
         return;
     }
     if (action === 'remove-goal') {
@@ -2625,6 +3113,7 @@ function handleBusinessGoalsClick(event) {
         if (goal) goal.todos = goal.todos.filter(todo => todo.id !== button.dataset.itemId);
         markBusinessGoalsDirty(month);
         renderBusinessGoalsSheet();
+        if (businessGoalDetailContext) openBusinessGoalDetail(month, businessGoalDetailContext.businessId, businessGoalDetailContext.goalId);
     }
 }
 
@@ -2643,6 +3132,7 @@ function handleBusinessGoalWeekSubmit(event) {
     goal.todos.push({ id: crypto.randomUUID(), text, weekStart, done: false });
     markBusinessGoalsDirty(month);
     renderBusinessGoalsSheet();
+    if (businessGoalDetailContext?.goalId === goalId) openBusinessGoalDetail(month, businessId, goalId);
 }
 
 function handleBusinessGoalsChange(event) {
@@ -2654,29 +3144,12 @@ function handleBusinessGoalsChange(event) {
         const todo = goal?.todos.find(item => item.id === target.dataset.itemId);
         if (todo) {
             todo.done = target.checked;
+            if (todo.done) todo.carryoverWeeks = [];
             target.closest('li')?.classList.toggle('done', todo.done);
             markBusinessGoalsDirty(month);
             renderBusinessGoalsSheet();
+            if (businessGoalDetailContext) openBusinessGoalDetail(month, businessGoalDetailContext.businessId, businessGoalDetailContext.goalId);
         }
-        return;
-    }
-    if (target.matches('[data-goal-target-date]')) {
-        const goal = getBusinessGoalRecord(month, businessId).goals.find(item => item.id === target.dataset.goalId);
-        if (!goal) return;
-        if (!target.value || target.value < goal.createdDate) {
-            alert('Choose a target date on or after the goal start date.');
-            target.value = goal.targetDate;
-            return;
-        }
-        if (goal.todos.some(todo => todo.weekStart > target.value)) {
-            alert('The new target date cannot be before a week that already has todos.');
-            target.value = goal.targetDate;
-            return;
-        }
-        if (target.value > goal.targetDate) goal.extensions.push(goal.targetDate);
-        goal.targetDate = target.value;
-        markBusinessGoalsDirty(month);
-        renderBusinessGoalsSheet();
         return;
     }
 }
@@ -2717,6 +3190,11 @@ async function saveAllBusinessGoals() {
 }
 
 async function handleBusinessCategoryClick(event) {
+    const salaryTaskButton = event.target.closest('[data-salary-task-scope]');
+    if (salaryTaskButton) {
+        void openPeopleTasksPage();
+        return;
+    }
     const actionButton = event.target.closest('[data-business-action]');
     if (!actionButton) return;
     const businessCard = actionButton.closest('[data-business-id]');
@@ -2725,7 +3203,7 @@ async function handleBusinessCategoryClick(event) {
     if (!business) return;
 
     if (actionButton.dataset.businessAction === 'open-goals') {
-        openBusinessGoalsSheet(businessId);
+        void openBusinessGoalsSheet(businessId);
         return;
     }
 
@@ -2789,8 +3267,8 @@ function createCategoryCard(cat, parent = null) {
         : cat.type === 'expense' && cat.monthlyLimit > 0
             ? `Monthly limit: ₹${formatNumber(cat.monthlyLimit)}`
             : '';
-    const isDriverSalary = cat.type === 'expense' &&
-        cat.name.trim().toLocaleLowerCase() === 'salary - driver';
+    const isDriverSalary = cat.type === 'expense' && !parent && !cat.businessId && !cat.parentCategoryId &&
+        normalizeSalaryTaskEntryName(cat.name) === 'salarydriver';
 
     return `
         <div class="category-list-item ${parent ? 'subcategory-list-item' : ''}" style="border-left-color: ${cat.color}">
@@ -2802,7 +3280,6 @@ function createCategoryCard(cat, parent = null) {
                 </div>
             </div>
             <div class="category-actions">
-                ${isDriverSalary ? '<button type="button" class="btn btn-small" data-driver-task>＋ Driver task</button>' : ''}
                 <button onclick="editCategory('${cat.categoryId}')" class="btn btn-small">Edit</button>
                 <button onclick="confirmDeleteCategory('${cat.categoryId}')" class="btn btn-small btn-danger">Delete</button>
             </div>
@@ -3005,6 +3482,7 @@ window.onclick = function(event) {
     const editModal = document.getElementById('editTransactionModal');
     const halfDoneModal = document.getElementById('halfDoneModal');
     const repeatTodoModal = document.getElementById('repeatTodoModal');
+    const salaryTaskModal = document.getElementById('salaryTaskModal');
 
     if (event.target === categoryModal) {
         closeCategoryModal();
@@ -3018,4 +3496,5 @@ window.onclick = function(event) {
     if (event.target === repeatTodoModal) {
         closeRepeatTodoModal();
     }
+    if (event.target === salaryTaskModal) closeSalaryTaskSheet();
 };

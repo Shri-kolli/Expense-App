@@ -15,17 +15,361 @@ dynamodb = boto3.resource('dynamodb')
 dynamodb_client = boto3.client('dynamodb')
 table = dynamodb.Table(os.environ['TABLE_NAME'])
 USER_ID = os.environ.get('USER_ID', 'user001')
-TODO_OWNERS = {'hubby', 'wifey', 'driver'}
+TODO_OWNERS = {'hubby', 'wifey'}
 REPEAT_TODO_OWNERS = {'hubby', 'wifey'}
 TODO_DAILY_LIMIT = 6
 REPEAT_TODO_MINIMUM = 5
 REPEAT_DAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
 TODO_OVERRIDE_PIN = os.environ.get('TODO_OVERRIDE_PIN', '4146')
+BALANCED_LIFE_PIN_PARAMETER = os.environ.get('BALANCED_LIFE_PIN_PARAMETER', '/expense-tracker/balanced-life-pin')
+ssm = boto3.client('ssm')
 TODO_OVERRIDE_CUTOFF_HOUR = 11
 serializer = TypeSerializer()
 
 class TodoConflictError(Exception):
     """A task changed concurrently or its daily limit has been reached."""
+
+DEFAULT_BALANCED_MONTHLY = [
+    ('shopping-mom', 'Shopping with Mom', 1),
+    ('shopping-wife', 'Shopping with Wife (just us)', 1),
+    ('movie-mom', 'Movie with Mom', 1),
+    ('movie-wife', 'Movie with Wife (just us)', 1),
+    ('temple-mom', 'Temple visit with Mom', 1),
+    ('long-drive', 'Long drive', 1),
+    ('romantic-date-wife', 'Romantic date with Wife', 1),
+    ('dinner-date-wife', 'Dinner date with Wife', 3),
+    ('dinner-mom', 'Dinner with Mom', 1),
+    ('breakfast-outside', 'Breakfast outside', 2),
+]
+DEFAULT_BALANCED_ANNUAL = [
+    ('international-trip', 'International trip', 1),
+    ('short-trip-mom', 'Short trip with Mom', 1),
+    ('short-trip-couple', 'Short trip as a couple (just us)', 1),
+    ('long-couple-holiday', 'Long couple local holiday', 1),
+]
+
+def balanced_today():
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+
+def balanced_key(suffix):
+    return {'PK': f'USER#{USER_ID}', 'SK': f'BALANCED#{suffix}'}
+
+def balanced_month_key(period, activity_id):
+    return balanced_key(f'MONTH#{period}#ACT#{activity_id}')
+
+def balanced_annual_key(period, activity_id):
+    return balanced_key(f'YEAR#{period}#ACT#{activity_id}')
+
+def ensure_balanced_config():
+    key = balanced_key('CONFIG')
+    existing = table.get_item(Key=key, ConsistentRead=True).get('Item')
+    if existing:
+        return existing
+    current_month = balanced_today().strftime('%Y-%m')
+    current_year = current_month[:4]
+    config = {
+        **key,
+        'monthly': [{'id': activity_id, 'name': name, 'target': target, 'effectiveMonth': current_month, 'archived': False}
+                    for activity_id, name, target in DEFAULT_BALANCED_MONTHLY],
+        'annual': [{'id': activity_id, 'name': name, 'target': target, 'effectiveYear': current_year, 'archived': False}
+                   for activity_id, name, target in DEFAULT_BALANCED_ANNUAL],
+        'initializedAt': datetime.now(timezone.utc).isoformat(),
+        'configVersion': 1
+    }
+    try:
+        table.put_item(Item=config, ConditionExpression='attribute_not_exists(PK)')
+        return config
+    except ClientError as error:
+        if error.response.get('Error', {}).get('Code') != 'ConditionalCheckFailedException':
+            raise
+        return table.get_item(Key=key, ConsistentRead=True)['Item']
+
+def require_balanced_life_pin(pin):
+    if not isinstance(pin, str) or len(pin) != 6 or not pin.isdigit():
+        raise ValueError('Enter the six-digit Balanced Life password')
+    parameter = ssm.get_parameter(Name=BALANCED_LIFE_PIN_PARAMETER, WithDecryption=True)['Parameter']['Value']
+    import hmac
+    if not hmac.compare_digest(pin, parameter):
+        raise ValueError('Incorrect Balanced Life password')
+
+def unlock_balanced_life(body):
+    require_balanced_life_pin(body.get('pin'))
+    ensure_balanced_config()
+    return cors_response(200, {'unlocked': True, 'expiresInSeconds': 900})
+
+def validate_balanced_period(period, kind):
+    if kind == 'month':
+        return validate_todo_month(period)
+    if kind == 'year' and isinstance(period, str) and len(period) == 4 and period.isdigit() and 2000 <= int(period) <= 2100:
+        return period
+    raise ValueError('Choose a valid Balanced Life month or year')
+
+def balanced_month_range(start, end):
+    sy, sm = map(int, start.split('-'))
+    ey, em = map(int, end.split('-'))
+    count = (ey - sy) * 12 + em - sm
+    if count < 0 or count > 600:
+        raise ValueError('Balanced Life history is outside the supported period range')
+    for index in range(count + 1):
+        month = sm - 1 + index
+        yield f'{sy + month // 12:04d}-{month % 12 + 1:02d}'
+
+def balanced_activity_versions(config, kind, activity_id):
+    key = 'monthly' if kind == 'month' else 'annual'
+    period_key = 'effectiveMonth' if kind == 'month' else 'effectiveYear'
+    return sorted((item for item in config.get(key, []) if item.get('id') == activity_id), key=lambda item: item.get(period_key, ''))
+
+def get_or_create_balanced_period_item(kind, period, version, carry):
+    key = balanced_month_key(period, version['id']) if kind == 'month' else balanced_annual_key(period, version['id'])
+    existing = table.get_item(Key=key, ConsistentRead=True).get('Item')
+    if existing:
+        current = balanced_today().strftime('%Y-%m' if kind == 'month' else '%Y')
+        if period >= current:
+            old_carry = int(existing.get('carryIn', 0))
+            old_target = int(existing.get('target', 0))
+            new_carry = carry if kind == 'month' else 0
+            new_target = int(version.get('target', 0))
+            if (old_carry, old_target, existing.get('name')) != (new_carry, new_target, version['name']):
+                total_delta = (new_carry - old_carry) + (new_target - old_target)
+                existing = table.update_item(
+                    Key=key,
+                    UpdateExpression='SET carryIn = :carry, target = :target, #name = :name, remaining = remaining + :total_delta',
+                    ExpressionAttributeNames={'#name': 'name'},
+                    ExpressionAttributeValues={
+                        ':carry': new_carry, ':target': new_target, ':name': version['name'],
+                        ':total_delta': total_delta
+                    }, ReturnValues='ALL_NEW'
+                )['Attributes']
+        return existing
+    target = int(version.get('target', 0))
+    item = {**key, 'activityId': version['id'], 'name': version['name'], 'target': target,
+            'carryIn': carry if kind == 'month' else 0, 'completed': 0,
+            'remaining': carry + target if kind == 'month' else target,
+            'manualAdjustment': 0,
+            'period': period, 'archived': False}
+    try:
+        table.put_item(Item=item, ConditionExpression='attribute_not_exists(PK)')
+        return item
+    except ClientError as error:
+        if error.response.get('Error', {}).get('Code') != 'ConditionalCheckFailedException':
+            raise
+        return table.get_item(Key=key, ConsistentRead=True)['Item']
+
+def get_balanced_life_period(period, kind='month'):
+    period = validate_balanced_period(period, kind)
+    config = ensure_balanced_config()
+    activities = config.get('monthly' if kind == 'month' else 'annual', [])
+    rows = []
+    current_period = balanced_today().strftime('%Y-%m') if kind == 'month' else balanced_today().strftime('%Y')
+    for activity_id in dict.fromkeys(item['id'] for item in activities):
+        versions = balanced_activity_versions(config, kind, activity_id)
+        if not versions:
+            continue
+        start = versions[0].get('effectiveMonth' if kind == 'month' else 'effectiveYear')
+        if period < start:
+            continue
+        version_at_period = None
+        previous_remaining = 0
+        periods = balanced_month_range(start, period) if kind == 'month' else [str(y) for y in range(int(start), int(period) + 1)]
+        for step in periods:
+            version = next((v for v in reversed(versions) if v.get('effectiveMonth' if kind == 'month' else 'effectiveYear') <= step), None)
+            if not version:
+                continue
+            if version.get('archived'):
+                if step == period:
+                    version_at_period = version
+                continue
+            record = get_or_create_balanced_period_item(kind, step, version, previous_remaining)
+            if kind == 'month':
+                previous_remaining = int(record.get('remaining', 0))
+            if step == period:
+                version_at_period = version
+                rows.append({**record, 'carriedForward': int(record.get('carryIn', 0)),
+                             'totalRequired': max(0, int(record.get('target', 0)) + int(record.get('carryIn', 0))
+                                                  + int(record.get('manualAdjustment', 0)))})
+        if version_at_period and version_at_period.get('archived') and period not in [r['period'] for r in rows if r['activityId'] == activity_id]:
+            historical = table.get_item(Key=balanced_month_key(period, activity_id) if kind == 'month' else balanced_annual_key(period, activity_id), ConsistentRead=True).get('Item')
+            if historical:
+                rows.append({**historical, 'archived': True, 'carriedForward': historical.get('carryIn', 0),
+                             'totalRequired': max(0, int(historical.get('target', 0)) + int(historical.get('carryIn', 0))
+                                                  + int(historical.get('manualAdjustment', 0)))})
+    period_key = 'effectiveMonth' if kind == 'month' else 'effectiveYear'
+    definitions = []
+    for activity_id in dict.fromkeys(item['id'] for item in activities):
+        eligible = [item for item in balanced_activity_versions(config, kind, activity_id) if item.get(period_key, '') <= period]
+        if eligible:
+            definitions.append(eligible[-1])
+    rows.sort(key=lambda row: (row.get('archived', False), row.get('name', '').casefold()))
+    prefix = f'BALANCED#EVENT#'
+    events = []
+    response = table.query(KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with(prefix), ConsistentRead=True)
+    items = list(response.get('Items', []))
+    while response.get('LastEvaluatedKey'):
+        response = table.query(KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with(prefix), ExclusiveStartKey=response['LastEvaluatedKey'], ConsistentRead=True)
+        items.extend(response.get('Items', []))
+    activity_names = {row['activityId']: row.get('name', 'Activity') for row in rows}
+    events = []
+    for item in items:
+        if item.get('kind') != kind or item.get('period') != period or item.get('action') not in ('done', 'undo'):
+            continue
+        event_id = item.get('undoesEventId') if item.get('action') == 'undo' else item.get('eventId')
+        events.append({'eventId': item.get('eventId'), 'activityId': item.get('activityId'),
+                       'activityName': activity_names.get(item.get('activityId'), 'Archived activity'),
+                       'period': item.get('period'), 'kind': kind, 'action': item.get('action'),
+                       'occurredAt': item.get('occurredAt'), 'undoesEventId': event_id,
+                       'comment': item.get('comment', '')})
+    events.sort(key=lambda event: event.get('occurredAt') or '', reverse=True)
+    return cors_response(200, {'kind': kind, 'period': period, 'activities': rows,
+                               'currentPeriod': period == current_period, 'targetDefinitions': definitions,
+                               'events': events})
+
+def update_balanced_life_config(body):
+    kind = body.get('kind')
+    period = validate_balanced_period(body.get('effectivePeriod'), kind)
+    activities = body.get('activities')
+    if not isinstance(activities, list) or len(activities) > 100:
+        raise ValueError('Balanced Life targets must be a list of at most 100 activities')
+    config = ensure_balanced_config()
+    key = 'monthly' if kind == 'month' else 'annual'
+    period_key = 'effectiveMonth' if kind == 'month' else 'effectiveYear'
+    by_id = {item['id']: item for item in config.get(key, [])}
+    new_versions = []
+    for item in activities:
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str):
+            raise ValueError('Every activity needs an ID')
+        name = item.get('name')
+        target = item.get('target')
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+            raise ValueError('Activity names must be 1 to 120 characters')
+        if isinstance(target, bool) or not isinstance(target, int) or not 0 <= target <= 100:
+            raise ValueError('Activity targets must be whole numbers from 0 to 100')
+        activity_id = item['id']
+        if any(value['id'] == activity_id for value in new_versions):
+            raise ValueError('Activity IDs must be unique')
+        versions = [v for v in config.get(key, []) if v.get('id') == activity_id]
+        new_versions.append({'id': activity_id, 'name': name.strip(), 'target': target,
+                             period_key: period, 'archived': bool(item.get('archived', False))})
+    config[key] = [item for item in config.get(key, []) if not (item.get(period_key) == period and item['id'] in {v['id'] for v in new_versions})] + new_versions
+    previous_version = config.get('configVersion', 1)
+    config['configVersion'] = previous_version + 1
+    try:
+        table.put_item(Item=config, ConditionExpression='configVersion = :previous',
+                       ExpressionAttributeValues={':previous': previous_version})
+    except ClientError as error:
+        if error.response.get('Error', {}).get('Code') == 'ConditionalCheckFailedException':
+            raise TodoConflictError('Balanced Life targets changed elsewhere. Refresh and try again') from error
+        raise
+    return cors_response(200, {'saved': True})
+
+def apply_balanced_life_action(body):
+    kind = body.get('kind')
+    period = validate_balanced_period(body.get('period'), kind)
+    activity_id = body.get('activityId')
+    action = body.get('action')
+    record_key = balanced_month_key(period, activity_id) if kind == 'month' else balanced_annual_key(period, activity_id)
+    record = table.get_item(Key=record_key, ConsistentRead=True).get('Item')
+    if not record:
+        raise ValueError('This activity period is not initialized; refresh and try again')
+    if action == 'adjust':
+        delta = body.get('delta')
+        if isinstance(delta, bool) or not isinstance(delta, int) or delta == 0 or abs(delta) > 100:
+            raise ValueError('Adjustment must be a whole number between -100 and 100')
+        condition = 'remaining >= :minimum' if delta < 0 else 'attribute_exists(PK)'
+        values = {':delta': delta}
+        if delta < 0:
+            values[':minimum'] = abs(delta)
+        try:
+            update = table.update_item(Key=record_key, UpdateExpression='SET remaining = remaining + :delta, manualAdjustment = if_not_exists(manualAdjustment, :zero) + :delta',
+                                       ConditionExpression=condition,
+                                       ExpressionAttributeValues={**values, ':zero': 0}, ReturnValues='ALL_NEW')
+        except ClientError as error:
+            if error.response.get('Error', {}).get('Code') == 'ConditionalCheckFailedException':
+                raise TodoConflictError('The remaining count changed. Refresh and try again') from error
+            raise
+        return cors_response(200, {'activity': update['Attributes']})
+    if action == 'undo':
+        event_id = body.get('eventId')
+        if not isinstance(event_id, str) or not event_id.strip():
+            raise ValueError('The completion ID is missing. Refresh this month and try again.')
+        print('Balanced Life undo requested: ' + json.dumps({
+            'kind': kind, 'period': period, 'activityId': activity_id, 'eventId': event_id
+        }))
+    else:
+        event_id = body.get('eventId') or str(uuid.uuid4())
+    comment = body.get('comment', '')
+    if not isinstance(comment, str) or len(comment.strip()) > 500:
+        raise ValueError('Comments must be 500 characters or fewer')
+    comment = comment.strip()
+    event_key = balanced_key(f'EVENT#{event_id}')
+    if action == 'done':
+        existing_event = table.get_item(Key=event_key, ConsistentRead=True).get('Item')
+        if existing_event and existing_event.get('SK') == event_key['SK']:
+            if (existing_event.get('action'), existing_event.get('kind'), existing_event.get('period'), existing_event.get('activityId')) != ('done', kind, period, activity_id):
+                raise TodoConflictError('This completion ID is already in use')
+            fresh = table.get_item(Key=record_key, ConsistentRead=True)['Item']
+            return cors_response(200, {'activity': fresh, 'eventId': event_id})
+        try:
+            dynamodb_client.transact_write_items(TransactItems=[
+                {'Update': {'TableName': table.name, 'Key': {k: serializer.serialize(v) for k, v in record_key.items()},
+                            'UpdateExpression': 'SET completed = completed + :one, remaining = remaining - :one',
+                            'ConditionExpression': 'remaining > :zero',
+                            'ExpressionAttributeValues': {':one': serializer.serialize(1), ':zero': serializer.serialize(0)}}},
+                {'Put': {'TableName': table.name, 'Item': {k: serializer.serialize(v) for k, v in {**event_key, 'eventId': event_id, 'period': period, 'activityId': activity_id, 'kind': kind, 'action': 'done', 'occurredAt': datetime.now(timezone.utc).isoformat(), **({'comment': comment} if comment else {})}.items()},
+                'ConditionExpression': 'attribute_not_exists(PK)'}}
+            ])
+        except ClientError as error:
+            raise TodoConflictError('No remaining count is available, or this completion was already recorded') from error
+    elif action == 'undo':
+        completion_key = balanced_key(f'EVENT#{event_id}')
+        completion = table.get_item(Key=completion_key, ConsistentRead=True).get('Item')
+        if not completion:
+            raise TodoConflictError('This completion record was not found. Refresh this month before retrying.')
+        if (completion.get('action'), completion.get('kind'), completion.get('period'), completion.get('activityId')) != ('done', kind, period, activity_id):
+            raise TodoConflictError('This completion belongs to a different activity or month. Refresh and select it again.')
+        undo_key = balanced_key(f'EVENT#UNDO#{event_id}')
+        existing_undo = table.get_item(Key=undo_key, ConsistentRead=True).get('Item')
+        if existing_undo and existing_undo.get('SK') == undo_key['SK'] and existing_undo.get('undoesEventId') == event_id:
+            fresh = table.get_item(Key=record_key, ConsistentRead=True)['Item']
+            return cors_response(200, {'activity': fresh, 'eventId': None})
+        undo_record = {**undo_key, 'kind': kind, 'period': period, 'activityId': activity_id,
+                       'action': 'undo', 'undoesEventId': event_id, 'occurredAt': datetime.now(timezone.utc).isoformat()}
+        try:
+            dynamodb_client.transact_write_items(TransactItems=[
+                {'ConditionCheck': {'TableName': table.name, 'Key': {k: serializer.serialize(v) for k, v in balanced_key(f'EVENT#{event_id}').items()},
+                                    'ConditionExpression': 'attribute_exists(PK) AND #kind = :kind AND #period = :period AND activityId = :activity AND #action = :done',
+                                    'ExpressionAttributeNames': {'#kind': 'kind', '#period': 'period', '#action': 'action'},
+                                    'ExpressionAttributeValues': {':kind': serializer.serialize(kind), ':period': serializer.serialize(period),
+                                                                  ':activity': serializer.serialize(activity_id), ':done': serializer.serialize('done')} }},
+                {'Update': {'TableName': table.name, 'Key': {k: serializer.serialize(v) for k, v in record_key.items()},
+                            'UpdateExpression': 'SET completed = completed - :one, remaining = remaining + :one',
+                            'ConditionExpression': 'completed > :zero',
+                            'ExpressionAttributeValues': {':one': serializer.serialize(1), ':zero': serializer.serialize(0)}}},
+                {'Put': {'TableName': table.name, 'Item': {k: serializer.serialize(v) for k, v in undo_record.items()},
+                         'ConditionExpression': 'attribute_not_exists(PK)'}}
+            ])
+        except ClientError as error:
+            cancellation_reasons = error.response.get('CancellationReasons') or []
+            print('Balanced Life undo transaction canceled: ' + json.dumps([
+                {'code': reason.get('Code'), 'message': reason.get('Message')}
+                for reason in cancellation_reasons
+            ]))
+            if len(cancellation_reasons) > 2 and cancellation_reasons[2].get('Code') == 'ConditionalCheckFailed':
+                latest_undo = table.get_item(Key=undo_key, ConsistentRead=True).get('Item')
+                if latest_undo and latest_undo.get('SK') == undo_key['SK'] and latest_undo.get('undoesEventId') == event_id:
+                    fresh = table.get_item(Key=record_key, ConsistentRead=True)['Item']
+                    return cors_response(200, {'activity': fresh, 'eventId': None})
+                raise TodoConflictError('This completion was already reversed.') from error
+            if len(cancellation_reasons) > 0 and cancellation_reasons[0].get('Code') == 'ConditionalCheckFailed':
+                raise TodoConflictError('The original completion record no longer matches this activity or month.') from error
+            if len(cancellation_reasons) > 1 and cancellation_reasons[1].get('Code') == 'ConditionalCheckFailed':
+                raise TodoConflictError('The monthly completed count no longer includes an active completion. Refresh before retrying.') from error
+            if error.response.get('Error', {}).get('Code') != 'TransactionCanceledException':
+                raise
+            raise TodoConflictError('DynamoDB rejected the undo transaction. Refresh and retry; no counts were changed.') from error
+    else:
+        raise ValueError('Choose a supported Balanced Life action')
+    fresh = table.get_item(Key=record_key, ConsistentRead=True)['Item']
+    return cors_response(200, {'activity': fresh, 'eventId': event_id if action == 'done' else None})
 
 # Helper function to convert Decimal to float for JSON serialization
 def decimal_default(obj):
@@ -49,7 +393,7 @@ def cors_response(status_code, body):
 def lambda_handler(event, context):
     """Main Lambda handler"""
     log_event = event
-    if '/jewelry' in event.get('rawPath', '') and event.get('body'):
+    if ('/jewelry' in event.get('rawPath', '') or '/balanced-life' in event.get('rawPath', '')) and event.get('body'):
         log_event = {**event, 'body': '[REDACTED]'}
     print(f"Event: {json.dumps(log_event)}")
 
@@ -90,6 +434,37 @@ def lambda_handler(event, context):
                 return get_business_goals()
             if method == 'PUT':
                 return save_business_goals(body)
+
+        elif '/salary-tasks' in raw_path:
+            query = event.get('queryStringParameters') or {}
+            if method == 'GET':
+                return get_salary_tasks(query.get('categoryId'), query.get('date'))
+            if method == 'POST':
+                return add_salary_task(body)
+            if method == 'PUT':
+                return update_salary_task(body)
+            if method == 'DELETE':
+                return delete_salary_task(body)
+
+        elif '/people-tasks/people' in raw_path:
+            if method == 'GET':
+                return get_people_task_people()
+            if method == 'POST':
+                return add_people_task_person(body)
+
+        elif '/balanced-life' in raw_path:
+            query = event.get('queryStringParameters') or {}
+            if raw_path.endswith('/balanced-life/unlock') and method == 'POST':
+                return unlock_balanced_life(body)
+            if raw_path.endswith('/balanced-life/manage') and method == 'PUT':
+                require_balanced_life_pin(body.get('pin'))
+                return update_balanced_life_config(body)
+            if raw_path.endswith('/balanced-life/action') and method == 'POST':
+                require_balanced_life_pin(body.get('pin'))
+                return apply_balanced_life_action(body)
+            if raw_path.endswith('/balanced-life/read') and method == 'POST':
+                require_balanced_life_pin(body.get('pin'))
+                return get_balanced_life_period(body.get('period'), body.get('kind', 'month'))
 
         # Transactions
         elif '/transactions' in raw_path:
@@ -154,6 +529,8 @@ def lambda_handler(event, context):
             month = event.get('queryStringParameters', {}).get('month') if event.get('queryStringParameters') else None
             if not month:
                 month = datetime.now().strftime('%Y-%m')
+            if method == 'PUT':
+                return update_monthly_carryover(month, body)
             return get_monthly_summary(month)
 
         # Initialize default data
@@ -360,7 +737,7 @@ def todos_for_month(month):
     month_start = first_of_month.strftime('%Y-%m-%d')
     return [
         item for item in items
-        if item['date'] <= month_end and todo_end_date(item) >= month_start
+        if item.get('owner') in TODO_OWNERS and item['date'] <= month_end and todo_end_date(item) >= month_start
     ]
 
 def repeat_todo_key(todo_id):
@@ -503,11 +880,12 @@ def get_todos(todo_date=None, month=None):
     else:
         raise ValueError('Provide a date or month to load todos')
 
+    items = [item for item in items if item.get('owner') in TODO_OWNERS]
     items.sort(key=lambda item: (item.get('owner', ''), item.get('createdAt', '')))
     return cors_response(200, {'todos': items})
 
 def get_todo_overrides():
-    items = query_todos('TODOOVERRIDE#')
+    items = [item for item in query_todos('TODOOVERRIDE#') if item.get('owner') in TODO_OWNERS]
     items.sort(key=lambda item: item.get('createdAt', ''), reverse=True)
     return cors_response(200, {'overrides': items})
 
@@ -735,7 +1113,7 @@ def add_todo(body):
     duration = validate_todo_duration(body.get('durationDays', 1))
     owner = body.get('owner')
     if owner not in TODO_OWNERS:
-        raise ValueError('Todo owner must be hubby, wifey, or driver')
+        raise ValueError('Todo owner must be hubby or wifey')
 
     ist = timezone(timedelta(hours=5, minutes=30))
     ist_now = datetime.now(ist)
@@ -1183,11 +1561,15 @@ def save_business_goals(body):
                 if not isinstance(done, bool):
                     raise ValueError('Todo completion must be true or false')
                 seen_todo_ids.add(todo_id)
+                carryover_weeks = todo.get('carryoverWeeks', [])
+                if not isinstance(carryover_weeks, list) or len(carryover_weeks) > 600:
+                    raise ValueError('Business task carryover history is invalid')
                 clean_todos.append({
                     'id': todo_id,
                     'text': todo_text.strip(),
                     'weekStart': week_start,
-                    'done': done
+                    'done': done,
+                    'carryoverWeeks': sorted(set(validate_business_goal_week(week) for week in carryover_weeks))
                 })
             clean_goal = {
                 'id': goal_id,
@@ -1212,6 +1594,226 @@ def save_business_goals(body):
         'updatedAt': datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat()
     })
     return cors_response(200, {'month': month, 'businesses': clean_businesses})
+
+def salary_category_name_key(value):
+    return ''.join(character for character in str(value or '').casefold() if character.isalnum())
+
+def get_people_task_people():
+    response = table.query(
+        KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with('BALANCED#PEOPLE#')
+    )
+    people = list(response.get('Items', []))
+    while response.get('LastEvaluatedKey'):
+        response = table.query(
+            KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with('BALANCED#PEOPLE#'),
+            ExclusiveStartKey=response['LastEvaluatedKey']
+        )
+        people.extend(response.get('Items', []))
+    return cors_response(200, {'people': people})
+
+def add_people_task_person(body):
+    name = validate_todo_title(body.get('name'), 'Person name')
+    if len(name) > 80:
+        raise ValueError('Person name must be 80 characters or fewer')
+    category_id = body.get('categoryId')
+    if not isinstance(category_id, str) or not category_id.strip():
+        raise ValueError('Choose an expense entry for this person')
+    category = table.get_item(Key={'PK': f'USER#{USER_ID}', 'SK': f'CATEGORY#{category_id}'}).get('Item')
+    if not category or category.get('type') != 'expense':
+        raise ValueError('People task lists must be associated with an expense entry')
+    normalized_name = salary_category_name_key(name)
+    if normalized_name in ('driver', 'prabhu'):
+        raise ValueError('Driver and Prabhu already have their own task lists')
+    existing_people = get_people_task_people()
+    existing_people = json.loads(existing_people['body']).get('people', [])
+    if any(salary_category_name_key(person.get('name')) == normalized_name for person in existing_people):
+        raise ValueError('A person with this name already has a task list')
+    if salary_category_name_key(category.get('name')) == 'salarydriver' or salary_category_name_key(category.get('name')) == 'prabhu':
+        parent = table.get_item(Key={'PK': f'USER#{USER_ID}', 'SK': f"CATEGORY#{category.get('businessId') or ''}"}).get('Item') if category.get('businessId') else None
+        if not parent or salary_category_name_key(parent.get('name')) != 'bhutanalfarm':
+            raise ValueError('This expense entry is already assigned to a built-in person')
+        raise ValueError('Prabhu already has an independent task list')
+    person = {**balanced_key(f'PEOPLE#{category_id}'), 'personId': category_id, 'categoryId': category_id,
+              'name': name, 'createdAt': datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat()}
+    try:
+        table.put_item(Item=person, ConditionExpression='attribute_not_exists(PK) AND attribute_not_exists(SK)')
+    except ClientError as error:
+        if error.response.get('Error', {}).get('Code') == 'ConditionalCheckFailedException':
+            raise ValueError('This expense entry already has a person task list') from error
+        raise
+    return cors_response(201, {'person': person})
+
+def salary_tasks_category(category_id):
+    if not isinstance(category_id, str) or not category_id.strip():
+        raise ValueError('Salary task category is required')
+    category = table.get_item(Key={'PK': f'USER#{USER_ID}', 'SK': f'CATEGORY#{category_id}'}).get('Item')
+    if not category or category.get('type') != 'expense':
+        raise ValueError('Salary task sheets are only available for the configured expense entries')
+    name = salary_category_name_key(category.get('name'))
+    if name == 'salarydriver' and not category.get('businessId') and not category.get('parentCategoryId'):
+        return category
+    parent_id = category.get('businessId')
+    if name == 'prabhu' and parent_id:
+        parent = table.get_item(Key={'PK': f'USER#{USER_ID}', 'SK': f'CATEGORY#{parent_id}'}).get('Item')
+        if parent and parent.get('type') == 'business' and salary_category_name_key(parent.get('name')) == 'bhutanalfarm':
+            return category
+    person = table.get_item(Key=balanced_key(f'PEOPLE#{category_id}'), ConsistentRead=True).get('Item')
+    if person and person.get('categoryId') == category_id:
+        return category
+    raise ValueError('Salary task sheets are only available for Salary - Driver and Bhutanal Farm / Prabhu')
+
+def salary_task_key(category_id, task_id, kind):
+    return {'PK': f'USER#{USER_ID}', 'SK': f'SALARYTASK#{category_id}#{kind}#{task_id}'}
+
+def salary_occurrence_key(category_id, task_id, task_date):
+    return {'PK': f'USER#{USER_ID}', 'SK': f'SALARYTASKOCC#{category_id}#{task_date}#{task_id}'}
+
+def salary_tasks_for_category(category_id):
+    response = table.query(
+        KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with(f'SALARYTASK#{category_id}#')
+    )
+    items = list(response.get('Items', []))
+    while response.get('LastEvaluatedKey'):
+        response = table.query(
+            KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with(f'SALARYTASK#{category_id}#'),
+            ExclusiveStartKey=response['LastEvaluatedKey']
+        )
+        items.extend(response.get('Items', []))
+    return [item for item in items if not item.get('deleted', False)]
+
+def salary_occurrences_for_category(category_id):
+    response = table.query(
+        KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with(f'SALARYTASKOCC#{category_id}#')
+    )
+    items = list(response.get('Items', []))
+    while response.get('LastEvaluatedKey'):
+        response = table.query(
+            KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with(f'SALARYTASKOCC#{category_id}#'),
+            ExclusiveStartKey=response['LastEvaluatedKey']
+        )
+        items.extend(response.get('Items', []))
+    return items
+
+def get_salary_tasks(category_id, task_date):
+    salary_tasks_category(category_id)
+    task_date = validate_todo_date(task_date)
+    tasks = salary_tasks_for_category(category_id)
+    occurrences = salary_occurrences_for_category(category_id)
+    occurrence_by_key = {item['SK']: item for item in occurrences}
+    now = datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat()
+    selected = datetime.strptime(task_date, '%Y-%m-%d').date()
+    for task in tasks:
+        if task.get('taskType') != 'weekly' or not task.get('active', True):
+            continue
+        scheduled = set(task.get('days', []))
+        first = datetime.strptime(task.get('startsOn', task.get('createdAt', task_date)[:10]), '%Y-%m-%d').date()
+        for day_offset in range(max(0, (selected - first).days)):
+            occurrence_day = first + timedelta(days=day_offset)
+            weekday = REPEAT_DAYS[occurrence_day.weekday()]
+            if weekday not in scheduled:
+                continue
+            later_scheduled = any(REPEAT_DAYS[index.weekday()] in scheduled for index in
+                (occurrence_day + timedelta(days=offset) for offset in range(1, (selected - occurrence_day).days + 1)))
+            if not later_scheduled:
+                continue
+            key = salary_occurrence_key(category_id, task['taskId'], occurrence_day.strftime('%Y-%m-%d'))
+            if key['SK'] in occurrence_by_key:
+                continue
+            expired = {**key, 'categoryId': category_id, 'taskId': task['taskId'], 'taskType': 'weekly',
+                       'taskTitle': task['title'], 'date': occurrence_day.strftime('%Y-%m-%d'),
+                       'status': 'expired', 'occurredAt': now}
+            try:
+                table.put_item(Item=expired, ConditionExpression='attribute_not_exists(PK) AND attribute_not_exists(SK)')
+                occurrence_by_key[key['SK']] = expired
+            except ClientError as error:
+                if error.response.get('Error', {}).get('Code') != 'ConditionalCheckFailedException':
+                    raise
+    one_time = [task for task in tasks if task.get('taskType') == 'once' and task.get('status') != 'completed']
+    one_time_history = [task for task in tasks if task.get('taskType') == 'once' and task.get('status') == 'completed']
+    schedules = [task for task in tasks if task.get('taskType') == 'weekly']
+    weekly = [task for task in schedules if task.get('active', True) and REPEAT_DAYS[selected.weekday()] in task.get('days', [])]
+    for task in weekly:
+        key = salary_occurrence_key(category_id, task['taskId'], task_date)['SK']
+        task['occurrenceStatus'] = occurrence_by_key.get(key, {}).get('status', 'pending')
+    history = sorted(occurrence_by_key.values(), key=lambda item: (item.get('date', ''), item.get('occurredAt', '')), reverse=True)
+    return cors_response(200, {'categoryId': category_id, 'date': task_date, 'oneTimeTasks': one_time,
+                               'oneTimeHistory': one_time_history, 'weeklyTasks': weekly,
+                               'weeklySchedules': schedules, 'history': history})
+
+def add_salary_task(body):
+    category_id = body.get('categoryId')
+    salary_tasks_category(category_id)
+    title = validate_todo_title(body.get('title'), 'Salary task title')
+    task_type = body.get('taskType', 'once')
+    if task_type not in ('once', 'weekly'):
+        raise ValueError('Choose a one-time or weekly task')
+    days = validate_repeat_days(body.get('days')) if task_type == 'weekly' else []
+    task_id = str(uuid.uuid4())
+    now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    task = {**salary_task_key(category_id, task_id, task_type.upper()), 'categoryId': category_id,
+            'taskId': task_id, 'title': title, 'taskType': task_type, 'days': days,
+            'status': 'pending', 'active': True, 'createdAt': now.isoformat(),
+            'startsOn': now.date().isoformat(), 'updatedAt': now.isoformat()}
+    table.put_item(Item=task, ConditionExpression='attribute_not_exists(PK) AND attribute_not_exists(SK)')
+    return cors_response(201, {'task': task})
+
+def update_salary_task(body):
+    category_id = body.get('categoryId')
+    task_id = body.get('taskId')
+    salary_tasks_category(category_id)
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ValueError('Salary task ID is required')
+    task = None
+    task_key = None
+    for kind in ('ONCE', 'WEEKLY'):
+        candidate = salary_task_key(category_id, task_id, kind)
+        task = table.get_item(Key=candidate).get('Item')
+        if task:
+            task_key = candidate
+            break
+    if not task or (not task.get('active', True) and body.get('action') != 'resume'):
+        raise ValueError('Salary task was not found')
+    action = body.get('action')
+    now = datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat()
+    if action in ('complete', 'reopen') and task['taskType'] == 'once':
+        status = 'completed' if action == 'complete' else 'pending'
+        updated = table.update_item(Key=task_key, UpdateExpression='SET #status = :status, updatedAt = :now',
+            ConditionExpression='attribute_exists(PK)', ExpressionAttributeNames={'#status': 'status'},
+            ExpressionAttributeValues={':status': status, ':now': now}, ReturnValues='ALL_NEW')['Attributes']
+        return cors_response(200, {'task': updated})
+    if action in ('complete-occurrence', 'reopen-occurrence') and task['taskType'] == 'weekly':
+        task_date = validate_todo_date(body.get('date'))
+        if REPEAT_DAYS[datetime.strptime(task_date, '%Y-%m-%d').weekday()] not in task.get('days', []):
+            raise ValueError('This task is not scheduled for the selected weekday')
+        occurrence_key = salary_occurrence_key(category_id, task_id, task_date)
+        existing = table.get_item(Key=occurrence_key).get('Item')
+        if existing and existing.get('status') == 'expired' and action == 'complete-occurrence':
+            raise ValueError('This occurrence expired when its next scheduled day arrived')
+        status = 'completed' if action == 'complete-occurrence' else 'pending'
+        occurrence = {**occurrence_key, 'categoryId': category_id, 'taskId': task_id, 'taskType': 'weekly',
+                      'taskTitle': task['title'], 'date': task_date, 'status': status, 'occurredAt': now}
+        table.put_item(Item=occurrence)
+        return cors_response(200, {'occurrence': occurrence})
+    if action in ('pause', 'resume', 'delete'):
+        active = action != 'delete' if action in ('pause', 'delete') else True
+        expression = 'SET active = :active, updatedAt = :now'
+        values = {':active': active, ':now': now}
+        if action == 'delete':
+            expression += ', deleted = :deleted'
+            values[':deleted'] = True
+        table.update_item(Key=task_key, UpdateExpression=expression, ExpressionAttributeValues=values)
+        return cors_response(200, {'message': 'Salary task updated'})
+    if action == 'edit':
+        title = validate_todo_title(body.get('title'), 'Salary task title')
+        days = validate_repeat_days(body.get('days')) if task['taskType'] == 'weekly' else []
+        updated = table.update_item(Key=task_key, UpdateExpression='SET title = :title, days = :days, updatedAt = :now',
+            ExpressionAttributeValues={':title': title, ':days': days, ':now': now}, ReturnValues='ALL_NEW')['Attributes']
+        return cors_response(200, {'task': updated})
+    raise ValueError('Choose a valid salary task action')
+
+def delete_salary_task(body):
+    body = {**body, 'action': 'delete'}
+    return update_salary_task(body)
 
 def get_categories():
     """Get all categories"""
@@ -1688,12 +2290,41 @@ def get_monthly_summary(month, consistent_read=False):
     # Get previous month carryover (only for categories with limits)
     prev_month = get_previous_month(month)
     prev_summary = get_summary_item(prev_month)
+    existing_summary = get_summary_item(month)
 
     # Calculate category-level carryover
     # Only carry forward unused budget for categories WITH limits
     category_carryover = {}
     if prev_summary and prev_summary.get('categoryCarryover'):
         category_carryover = prev_summary.get('categoryCarryover', {})
+
+    # Category-level manual carry-forward overrides are authoritative for this sheet.
+    manual_category_carryover = existing_summary.get('categoryCarryoverFromPreviousManual') if existing_summary else None
+    manual_carryover = existing_summary.get('carryoverFromPreviousManual') if existing_summary else None
+    if manual_category_carryover is not None:
+        category_carryover = {
+            cat_id: Decimal(str(value))
+            for cat_id, value in manual_category_carryover.items()
+            if cat_id in categories and categories[cat_id].get('type') == 'expense'
+            and Decimal(str(categories[cat_id].get('monthlyLimit', 0))) > 0
+        }
+        manual_carryover = sum(category_carryover.values(), Decimal('0'))
+    elif manual_carryover is not None:
+        # Preserve older total-only overrides until the user edits category amounts.
+        manual_carryover = Decimal(str(manual_carryover))
+        calculated_carryover = sum((Decimal(str(value)) for value in category_carryover.values()), Decimal('0'))
+        if calculated_carryover:
+            category_carryover = {
+                cat_id: Decimal(str(value)) * manual_carryover / calculated_carryover
+                for cat_id, value in category_carryover.items()
+            }
+        else:
+            eligible = [cat_id for cat_id, cat in categories.items() if cat.get('type') == 'expense' and Decimal(str(cat.get('monthlyLimit', 0))) > 0]
+            if eligible and manual_carryover:
+                share = manual_carryover / Decimal(len(eligible))
+                category_carryover = {cat_id: share for cat_id in eligible}
+            else:
+                category_carryover = {}
 
     # Calculate carryover for current month to next
     next_month_carryover = {}
@@ -1721,6 +2352,7 @@ def get_monthly_summary(month, consistent_read=False):
     current_balance = total_income - total_expense + total_carryover_from_prev
     total_next_carryover = sum(next_month_carryover.values())
 
+    carryover_from_previous = manual_carryover if manual_carryover is not None else total_carryover_from_prev
     summary = {
         'month': month,
         'totalIncome': total_income,
@@ -1728,15 +2360,71 @@ def get_monthly_summary(month, consistent_read=False):
         'categorySpending': category_spending,
         'categoryCarryover': next_month_carryover,  # Carryover per category
         'categoryCarryoverFromPrevious': category_carryover,
-        'carryoverFromPrevious': total_carryover_from_prev,
+        'categoryCarryoverFromPreviousManual': manual_category_carryover,
+        'carryoverFromPrevious': carryover_from_previous,
+        'carryoverFromPreviousManual': manual_carryover,
         'carryoverToNext': total_next_carryover,
-        'currentBalance': current_balance
+        'currentBalance': total_income - total_expense + carryover_from_previous
     }
 
     # Save summary to DynamoDB
     save_summary(summary)
 
     return cors_response(200, {'summary': summary})
+
+def update_monthly_carryover(month, body):
+    """Set persistent category-level carry-forward amounts for a monthly sheet."""
+    try:
+        datetime.strptime(month, '%Y-%m')
+    except (TypeError, ValueError):
+        raise ValueError('Month must be in YYYY-MM format')
+    if 'categoryCarryoverFromPrevious' in body:
+        raw_amounts = body.get('categoryCarryoverFromPrevious')
+        if not isinstance(raw_amounts, dict) or len(raw_amounts) > 500:
+            raise ValueError('Category carry-forward amounts are invalid')
+        category_response = table.query(
+            KeyConditionExpression=Key('PK').eq(f'USER#{USER_ID}') & Key('SK').begins_with('CATEGORY#')
+        )
+        eligible_ids = {
+            category['categoryId']
+            for category in category_response.get('Items', [])
+            if category.get('type') == 'expense' and Decimal(str(category.get('monthlyLimit', 0))) > 0
+        }
+        if set(raw_amounts) - eligible_ids:
+            raise ValueError('Carry-forward includes an unknown or unbudgeted expense category')
+        amounts = {}
+        for category_id, raw_amount in raw_amounts.items():
+            if not isinstance(category_id, str) or isinstance(raw_amount, bool):
+                raise ValueError('Category carry-forward must be a number')
+            try:
+                amount = Decimal(str(raw_amount))
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValueError('Category carry-forward must be a number')
+            if not amount.is_finite() or abs(amount) > Decimal('1000000000'):
+                raise ValueError('Category carry-forward amount is invalid')
+            amounts[category_id] = amount
+        if sum((abs(amount) for amount in amounts.values()), Decimal('0')) > Decimal('1000000000'):
+            raise ValueError('Total carry-forward amount is invalid')
+        item = get_summary_item(month) or {'month': month}
+        item['categoryCarryoverFromPreviousManual'] = amounts
+        item['carryoverFromPreviousManual'] = sum(amounts.values(), Decimal('0'))
+        save_summary(item)
+        return get_monthly_summary(month)
+
+    raw_amount = body.get('carryoverFromPrevious')
+    if isinstance(raw_amount, bool):
+        raise ValueError('Carry-forward must be a number')
+    try:
+        amount = Decimal(str(raw_amount))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError('Carry-forward must be a number')
+    if not amount.is_finite() or abs(amount) > Decimal('1000000000'):
+        raise ValueError('Carry-forward amount is invalid')
+    item = get_summary_item(month) or {'month': month}
+    item.pop('categoryCarryoverFromPreviousManual', None)
+    item['carryoverFromPreviousManual'] = amount
+    save_summary(item)
+    return get_monthly_summary(month)
 
 def update_monthly_summary(month, consistent_read=False):
     """Update monthly summary after transaction changes"""

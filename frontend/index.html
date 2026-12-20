@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>MeenuShri App</title>
-    <link rel="stylesheet" href="css/style.css?v=20261129-1">
+    <link rel="stylesheet" href="css/style.css?v=20261212-1">
 </head>
 <body>
     <main id="authScreen" class="auth-screen">
@@ -53,8 +53,24 @@
                 </div>
                 <div class="card carryover-card">
                     <h3>Carry-forward</h3>
-                    <p class="amount" id="carryover">₹0</p>
+                    <button type="button" class="amount carryover-total-button" id="carryover" aria-label="View and edit carry-forward by category">₹0</button>
+                    <button type="button" class="btn btn-small" id="editCarryoverButton">Edit categories</button>
                 </div>
+            </div>
+            <div id="carryoverModal" class="modal" aria-hidden="true">
+                <section class="modal-content carryover-editor" role="dialog" aria-modal="true" aria-labelledby="carryoverTitle">
+                    <button type="button" class="close" id="closeCarryoverModal" aria-label="Close carry-forward editor">&times;</button>
+                    <h2 id="carryoverTitle">Carry-forward by category</h2>
+                    <p class="todo-muted">Edit the amount carried into <span id="carryoverMonthLabel"></span> for each budget category. The total is the sum of these amounts.</p>
+                    <form id="carryoverForm">
+                        <div id="carryoverCategoryList" class="carryover-category-list"></div>
+                        <p class="carryover-editor-total">Total: <strong id="carryoverDraftTotal">₹0</strong></p>
+                        <div class="modal-actions">
+                            <button type="submit" class="btn btn-primary">Save amounts</button>
+                            <button type="button" class="btn" id="cancelCarryoverEdit">Cancel</button>
+                        </div>
+                    </form>
+                </section>
             </div>
 
             <div class="category-spending">
@@ -67,12 +83,18 @@
                     <div class="business-dashboard-title-group">
                         <h2 id="businessDashboardTitle">Business income &amp; expenses</h2>
                         <button id="openBusinessGoals" class="business-goals-button business-goals-main" type="button"
-                                aria-label="Open business goals sheet" title="Business goals">🎯</button>
+                                data-open-business-goals aria-label="Open business goals sheet" title="Business goals">🎯</button>
                     </div>
                     <span id="businessDashboardMonth"></span>
                 </div>
                 <div id="businessDashboard"></div>
             </section>
+
+            <button type="button" id="openBalancedLife" class="balanced-life-entry">
+                <span class="balanced-life-entry-icon" aria-hidden="true">🌿</span>
+                <span><strong>Balanced Life</strong><small>Make space for the moments that matter</small></span>
+                <span class="balanced-life-entry-arrow" aria-hidden="true">→</span>
+            </button>
 
             <section class="calendar-section" aria-labelledby="calendarTitle">
                 <div class="calendar-heading">
@@ -98,11 +120,54 @@
             </div>
         </div>
 
+        <div id="peopleTasksPage" class="people-tasks-page" hidden aria-labelledby="peopleTasksTitle">
+            <header class="people-tasks-header">
+                <button type="button" id="closePeopleTasks" class="btn">← Dashboard</button>
+                <div><span class="business-goal-create-eyebrow">Independent task lists</span><h1 id="peopleTasksTitle">People &amp; Tasks</h1><p>Tasks stay separate from household Todos.</p></div>
+                <button type="button" id="addPeopleButton" class="btn" title="Add a person">＋ Add People</button>
+            </header>
+            <section class="people-tasks-pending" aria-labelledby="peopleTasksPendingTitle">
+                <h2 id="peopleTasksPendingTitle">All Pending Tasks</h2>
+                <div id="peopleTasksPendingList"></div>
+            </section>
+            <section class="people-tasks-list" aria-labelledby="peopleTasksPeopleTitle">
+                <h2 id="peopleTasksPeopleTitle">People</h2>
+                <div id="peopleTasksPeopleList"></div>
+            </section>
+        </div>
+
+        <section id="balancedLifePage" class="balanced-life-page" hidden aria-labelledby="balancedLifeTitle">
+            <div class="balanced-life-page-header">
+                <button type="button" id="lockBalancedLife" class="btn balanced-life-lock">← Dashboard · Lock</button>
+                <div><span class="balanced-life-eyebrow">A little more room for what matters</span><h1 id="balancedLifeTitle">🌿 Balanced Life</h1></div>
+                <button type="button" id="manageBalancedLife" class="btn">Manage targets</button>
+            </div>
+            <section class="balanced-life-section" aria-labelledby="monthlyExperiencesTitle">
+                <div class="balanced-life-section-heading"><div><span class="balanced-life-eyebrow">Small moments, made a priority</span><h2 id="monthlyExperiencesTitle">Monthly Experiences</h2></div>
+                    <div class="balanced-life-period-nav"><button type="button" class="calendar-nav" data-balanced-shift="month" data-offset="-1" aria-label="Previous month">‹</button><strong id="balancedMonthLabel"></strong><button type="button" class="calendar-nav" data-balanced-shift="month" data-offset="1" aria-label="Next month">›</button></div></div>
+                <div id="balancedMonthlySummary" class="balanced-life-summary"></div><p id="balancedLifeSaveStatus" class="balanced-life-save-status" role="status" aria-live="polite"></p><div id="balancedMonthlyActivities" class="balanced-life-grid"></div>
+            </section>
+            <section class="balanced-life-section balanced-life-travel" aria-labelledby="annualTravelTitle">
+                <div class="balanced-life-section-heading"><div><span class="balanced-life-eyebrow">Make room for a change of scenery</span><h2 id="annualTravelTitle">Annual Travel Goals</h2></div>
+                    <div class="balanced-life-period-nav"><button type="button" class="calendar-nav" data-balanced-shift="year" data-offset="-1" aria-label="Previous year">‹</button><strong id="balancedYearLabel"></strong><button type="button" class="calendar-nav" data-balanced-shift="year" data-offset="1" aria-label="Next year">›</button></div></div>
+                <div id="balancedAnnualActivities" class="balanced-life-grid"></div>
+            </section>
+            <section class="balanced-life-history" aria-labelledby="balancedLifeHistoryTitle">
+                <div class="balanced-life-section-heading"><div><span class="balanced-life-eyebrow">Your moments, remembered</span><h2 id="balancedLifeHistoryTitle">Changes history</h2></div></div>
+                <div id="balancedLifeHistoryList" class="balanced-life-history-list"><p class="balanced-life-summary">Complete or undo a target to see it here.</p></div>
+            </section>
+            <p class="balanced-life-notice">This space is separate from your household todos, businesses and expenses.</p>
+        </section>
+
         <section id="todos" class="tab-content">
             <div id="todoOverviewPage">
             <section class="todo-reward-card" aria-label="This month's rewards">
                 <div class="todo-reward-row">
-                    <h2 id="todoRewardMonth">Nov rewards</h2>
+                    <div class="todo-reward-heading">
+                        <h2 id="todoRewardMonth">Nov rewards</h2>
+                        <button type="button" class="business-goals-button business-goals-main" data-open-business-goals
+                                aria-label="Open business goals" title="Business goals">🎯</button>
+                    </div>
                     <div class="todo-reward-breakdown" id="todoRewardBreakdown"></div>
                 </div>
                 <div class="todo-reward-row todo-reward-final">
@@ -137,7 +202,6 @@
                             <select id="todoOwner" required>
                                 <option value="hubby">Hubby's tasks</option>
                                 <option value="wifey">Wifey's tasks</option>
-                                <option value="driver">Driver's tasks</option>
                             </select>
                         </label>
                         <label for="todoDurationDays">
@@ -552,7 +616,36 @@
         </div>
     </div>
 
-    <div id="businessGoalsModal" class="modal">
+    <div id="salaryTaskModal" class="modal salary-task-modal" aria-hidden="true">
+        <section class="modal-content salary-task-sheet" role="dialog" aria-modal="true" aria-labelledby="salaryTaskTitle">
+            <header class="salary-task-header">
+                <div><button type="button" id="salaryTaskBack" class="btn">← People &amp; Tasks</button><span class="business-goal-create-eyebrow">Independent task list</span><h2 id="salaryTaskTitle"></h2><p id="salaryTaskDate" class="todo-muted"></p></div>
+                <button type="button" class="business-goal-create-close" id="closeSalaryTaskSheet" aria-label="Close task sheet">&times;</button>
+            </header>
+            <form id="salaryTaskForm" class="salary-task-form">
+                <input type="hidden" id="salaryTaskCategoryId"><input type="hidden" id="salaryTaskEditId">
+                <label for="salaryTaskName">Task<input id="salaryTaskName" type="text" maxlength="160" required placeholder="Add a task"></label>
+                <label for="salaryTaskType">Task type<select id="salaryTaskType"><option value="once">One-time · stays until complete</option><option value="weekly">Repeat weekly</option></select></label>
+                <fieldset id="salaryTaskWeekdays" class="repeat-days-fieldset" hidden>
+                    <legend>Repeat on</legend><div class="repeat-day-options">
+                        <label><input type="checkbox" name="salaryTaskDay" value="mon"> Mon</label><label><input type="checkbox" name="salaryTaskDay" value="tue"> Tue</label><label><input type="checkbox" name="salaryTaskDay" value="wed"> Wed</label><label><input type="checkbox" name="salaryTaskDay" value="thu"> Thu</label><label><input type="checkbox" name="salaryTaskDay" value="fri"> Fri</label><label><input type="checkbox" name="salaryTaskDay" value="sat"> Sat</label><label><input type="checkbox" name="salaryTaskDay" value="sun"> Sun</label>
+                    </div></fieldset>
+                <div class="salary-task-form-actions"><button type="submit" class="btn btn-primary" id="saveSalaryTask">Add task</button><button type="button" class="btn" id="cancelSalaryTaskEdit" hidden>Cancel edit</button></div>
+            </form>
+            <div id="salaryTaskLists" class="salary-task-lists"></div>
+        </section>
+    </div>
+
+    <div id="addPeopleModal" class="modal salary-task-modal" aria-hidden="true">
+        <form id="addPeopleForm" class="modal-content add-people-dialog" role="dialog" aria-modal="true" aria-labelledby="addPeopleTitle">
+            <header class="salary-task-header"><div><span class="business-goal-create-eyebrow">People &amp; Tasks</span><h2 id="addPeopleTitle">Add a person</h2><p class="todo-muted">Assign an unassigned expense entry to create an independent task list.</p></div></header>
+            <label>Person's name<input id="newPersonName" maxlength="80" required autocomplete="off" placeholder="e.g. Gardener"></label>
+            <label>Associated expense entry<select id="newPersonCategory" required></select></label>
+            <div class="salary-task-form-actions"><button type="button" class="btn" id="cancelAddPeople">Cancel</button><button type="submit" class="btn btn-primary">Add person</button></div>
+        </form>
+    </div>
+
+    <div id="businessGoalsModal" class="modal" aria-hidden="true">
         <div class="modal-content business-goals-modal" role="dialog" aria-modal="true" aria-labelledby="businessGoalsTitle">
             <button type="button" class="close" id="closeBusinessGoals" aria-label="Close">&times;</button>
             <div class="business-goals-heading">
@@ -561,9 +654,9 @@
                     <p class="todo-muted">Expand a business to add goals and action-focused weekly tasks. Plans continue through each goal's target date, and all businesses share one weekly calendar.</p>
                 </div>
                 <div class="business-goals-year-controls">
-                    <button type="button" id="businessGoalsPreviousMonth" class="calendar-nav" aria-label="Show previous month">‹</button>
+                    <span class="business-goals-range-spacer" aria-hidden="true"></span>
                     <strong id="businessGoalsRange"></strong>
-                    <button type="button" id="businessGoalsNextMonth" class="calendar-nav" aria-label="Show next month">›</button>
+                    <span class="business-goals-range-spacer" aria-hidden="true"></span>
                 </div>
             </div>
             <div id="businessGoalsFocusLabel" class="business-goals-focus" hidden></div>
@@ -591,6 +684,7 @@
                         </div>
                         <input type="hidden" id="businessGoalCreateBusinessId">
                         <input type="hidden" id="businessGoalCreateMonth">
+                        <input type="hidden" id="businessGoalCreateId">
                         <label class="business-goal-create-field">Goal title
                             <input id="businessGoalCreateName" type="text" maxlength="500" required autocomplete="off" placeholder="e.g. Launch online ordering">
                         </label>
@@ -618,10 +712,63 @@
         </section>
     </div>
 
+    <div id="businessGoalDetailModal" class="modal business-goal-detail-overlay" aria-hidden="true">
+        <section class="modal-content business-goal-detail-sheet" role="dialog" aria-modal="true" aria-labelledby="businessGoalDetailTitle">
+            <header class="business-goal-detail-header">
+                <div><span class="business-goal-create-eyebrow" id="businessGoalDetailBusiness"></span>
+                    <h2 id="businessGoalDetailTitle">Goal details</h2><p id="businessGoalDetailSummary"></p></div>
+                <button type="button" class="business-goal-create-close" id="closeBusinessGoalDetail" aria-label="Close goal details">&times;</button>
+            </header>
+            <div id="businessGoalDetailBody" class="business-goal-detail-body"></div>
+        </section>
+    </div>
+
+    <div id="businessGoalExtendModal" class="modal business-goal-create-overlay" aria-hidden="true">
+        <section class="modal-content business-goal-create-sheet business-goal-extend-sheet" role="dialog" aria-modal="true" aria-labelledby="businessGoalExtendTitle">
+            <header class="business-goal-create-header"><div>
+                <span class="business-goal-create-eyebrow" id="businessGoalExtendBusiness"></span>
+                <h2 id="businessGoalExtendTitle">Extend this goal</h2><p>Choose a new target date. Previous targets stay in the history.</p></div>
+                <button type="button" class="business-goal-create-close" id="closeBusinessGoalExtend" aria-label="Close goal extension">&times;</button>
+            </header>
+            <form id="businessGoalExtendForm" class="business-goal-create-form">
+                <input type="hidden" id="businessGoalExtendMonth"><input type="hidden" id="businessGoalExtendBusinessId"><input type="hidden" id="businessGoalExtendId">
+                <div class="business-goal-create-body">
+                    <p class="business-goal-extend-context" id="businessGoalExtendContext"></p>
+                    <label class="business-goal-create-field">New target date<input id="businessGoalExtendDate" type="date" required></label>
+                    <div id="businessGoalExtendHistory" class="business-goal-extension-history"></div>
+                </div>
+                <footer class="business-goal-create-footer"><span>Your existing weekly plan will stay attached.</span><div>
+                    <button type="button" class="btn" id="cancelBusinessGoalExtend">Cancel</button><button type="submit" class="btn btn-primary">Save new date</button>
+                </div></footer>
+            </form>
+        </section>
+    </div>
+
+    <div id="balancedLifePinModal" class="modal balanced-life-modal" aria-hidden="true">
+        <form id="balancedLifePinForm" class="balanced-life-pin-card" role="dialog" aria-modal="true" aria-labelledby="balancedLifePinTitle">
+            <button type="button" class="close" id="closeBalancedLifePin" aria-label="Close password dialog">&times;</button>
+            <span class="balanced-life-pin-leaf">🌿</span><h2 id="balancedLifePinTitle">Your personal space</h2><p>Enter your six-digit password to continue.</p>
+            <label class="balanced-life-create-field">Six-digit password<input id="balancedLifePin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required aria-describedby="balancedLifePinError"></label>
+            <p id="balancedLifePinError" class="balanced-life-error" role="alert" hidden></p>
+            <button type="submit" class="btn btn-primary">Unlock Balanced Life</button>
+        </form>
+    </div>
+
+    <div id="balancedLifeManageModal" class="modal balanced-life-modal" aria-hidden="true">
+        <section class="balanced-life-manage-card" role="dialog" aria-modal="true" aria-labelledby="balancedLifeManageTitle">
+            <header><div><span class="balanced-life-eyebrow">Changes apply to future periods</span><h2 id="balancedLifeManageTitle">Manage targets</h2></div><button type="button" class="business-goal-create-close" id="closeBalancedLifeManage" aria-label="Close target manager">&times;</button></header>
+            <div class="balanced-life-manage-tabs"><button type="button" class="active" data-manage-kind="month">Monthly experiences</button><button type="button" data-manage-kind="year">Annual travel</button></div>
+            <div id="balancedLifeManageList" class="balanced-life-manage-list"></div>
+            <button type="button" id="addBalancedLifeActivity" class="btn">＋ Add activity</button>
+            <footer><p id="balancedLifeManageNote">Edits start next month. Existing records and progress stay unchanged.</p><button type="button" class="btn" id="cancelBalancedLifeManage">Cancel</button><button type="button" class="btn btn-primary" id="saveBalancedLifeManage">Save future targets</button></footer>
+        </section>
+    </div>
+
     <script src="js/auth-config.js"></script>
     <script src="js/auth.js"></script>
     <script src="js/config.js"></script>
-    <script src="js/api.js?v=20261126-1"></script>
-    <script src="js/app.js?v=20261129-1"></script>
+    <script src="js/api.js?v=20261201-1"></script>
+    <script src="js/app.js?v=20261212-2"></script>
+    <script src="js/balanced-life.js?v=20261212-1"></script>
 </body>
 </html>

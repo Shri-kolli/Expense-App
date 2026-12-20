@@ -34,3 +34,9 @@ variable "todo_override_pin" {
   default     = "4146"
   sensitive   = true
 }
+
+variable "balanced_life_pin_parameter_name" {
+  description = "SSM SecureString parameter name containing the Balanced Life six-digit password"
+  type        = string
+  default     = "/expense-tracker/balanced-life-pin"
+}

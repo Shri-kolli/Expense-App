@@ -1,7 +1,8 @@
 // API Helper Functions
 
-async function apiRequest(endpoint, method = 'GET', body = null) {
+async function apiRequest(endpoint, method = 'GET', body = null, quiet = false) {
     if (!isApiConfigured()) {
+        if (quiet) return { error: 'The API is not configured' };
         console.error('API not configured yet');
         alert('Please configure your API endpoint in config.js');
         return null;
@@ -27,9 +28,11 @@ async function apiRequest(endpoint, method = 'GET', body = null) {
         }
         return data;
     } catch (error) {
-        console.error('API Error:', error);
-        alert('Error communicating with server: ' + error.message);
-        return null;
+        if (!quiet) {
+            console.error('API Error:', error);
+            alert('Error communicating with server: ' + error.message);
+        }
+        return quiet ? { error: error.message } : null;
     }
 }
 
@@ -57,6 +60,47 @@ async function getBusinessGoals() {
 
 async function saveBusinessGoals(month, businesses) {
     return await apiRequest('/api/business-goals', 'PUT', { month, businesses });
+}
+
+async function unlockBalancedLife(pin) {
+    return await apiRequest('/api/balanced-life/unlock', 'POST', { pin }, true);
+}
+
+async function getBalancedLifePeriod(pin, kind, period) {
+    return await apiRequest('/api/balanced-life/read', 'POST', { pin, kind, period }, true);
+}
+
+async function updateBalancedLife(pin, kind, effectivePeriod, activities) {
+    return await apiRequest('/api/balanced-life/manage', 'PUT', { pin, kind, effectivePeriod, activities }, true);
+}
+
+async function balancedLifeAction(pin, kind, period, activityId, action, eventId = null, delta = null, comment = '') {
+    return await apiRequest('/api/balanced-life/action', 'POST', { pin, kind, period, activityId, action, eventId, delta, comment }, true);
+}
+
+async function getSalaryTasks(categoryId, date) {
+    const query = new URLSearchParams({ categoryId, date });
+    return await apiRequest(`/api/salary-tasks?${query}`);
+}
+
+async function getPeopleTaskPeople() {
+    return await apiRequest('/api/people-tasks/people');
+}
+
+async function addPeopleTaskPerson(person) {
+    return await apiRequest('/api/people-tasks/people', 'POST', person);
+}
+
+async function addSalaryTask(task) {
+    return await apiRequest('/api/salary-tasks', 'POST', task);
+}
+
+async function updateSalaryTask(task) {
+    return await apiRequest('/api/salary-tasks', 'PUT', task);
+}
+
+async function deleteSalaryTask(categoryId, taskId) {
+    return await apiRequest('/api/salary-tasks', 'DELETE', { categoryId, taskId });
 }
 
 // Jewellery inventory API
@@ -158,6 +202,10 @@ async function getMonthlySummary(month = null) {
         endpoint += `?month=${month}`;
     }
     return await apiRequest(endpoint);
+}
+
+async function setMonthlyCarryover(month, categoryCarryoverFromPrevious) {
+    return await apiRequest(`${API_CONFIG.endpoints.summary}?month=${encodeURIComponent(month)}`, 'PUT', { categoryCarryoverFromPrevious });
 }
 
 // Initialize default data

@@ -1,0 +1,11 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const src=fs.readFileSync('frontend/js/app.js','utf8');
+const pick=(name,next)=>src.slice(src.indexOf(`function ${name}(`),src.indexOf(`function ${next}(`,src.indexOf(`function ${name}(`)));
+const helpers=pick('getBusinessGoalWeekStart','formatBusinessGoalWeek')+pick('isBusinessGoalTodoInWeek','reconcileBusinessGoalCarryoverForEntry')+pick('reconcileBusinessGoalCarryoverForEntry','openBusinessGoalCreateSheet');
+const c={Date,getLocalDateString:d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`,addDaysToDate:(s,n)=>{const [y,m,d]=s.split('-').map(Number),x=new Date(y,m-1,d);x.setDate(x.getDate()+n);return c.getLocalDateString(x)}};vm.createContext(c);vm.runInContext(helpers,c);
+let g={status:'active',createdDate:'2026-01-05',targetDate:'2026-02-15',todos:[{id:'task1',weekStart:'2026-01-05',done:false}]};
+assert.equal(c.reconcileBusinessGoalCarryoverForEntry({goal:g},'2026-01-19','2026-01-21'),true);assert.deepEqual(Array.from(g.todos[0].carryoverWeeks),['2026-01-12','2026-01-19']);assert.equal(c.reconcileBusinessGoalCarryoverForEntry({goal:g},'2026-01-19','2026-01-21'),false);assert.equal(c.isBusinessGoalTodoInWeek(g.todos[0],'2026-01-19'),true);g.todos[0].done=true;assert.equal(c.reconcileBusinessGoalCarryoverForEntry({goal:g},'2026-01-26','2026-01-28'),false);assert.equal(c.isBusinessGoalTodoInWeek(g.todos[0],'2026-01-26'),false);
+const e={status:'active',createdDate:'2026-01-05',targetDate:'2026-01-14',todos:[{id:'old',weekStart:'2026-01-05',done:false}]};c.reconcileBusinessGoalCarryoverForEntry({goal:e},'2026-01-19','2026-01-19');assert.deepEqual(Array.from(e.todos[0].carryoverWeeks),['2026-01-12']);
+console.log('Business goal carryover checks passed.');
