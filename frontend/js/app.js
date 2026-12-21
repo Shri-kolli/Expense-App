@@ -21,6 +21,7 @@ let businessGoalsFocusBusinessId = null;
 let businessGoalsDirtyMonths = new Set();
 let businessGoalsExpandedBusinesses = new Set();
 let businessGoalsSelectedWeek = getBusinessGoalWeekStart(getLocalDateString(new Date()));
+let businessGoalsActiveListExpanded = false;
 let salaryTaskSheetData = null;
 let salaryTaskSheetScope = null;
 let salaryTaskSheetDate = null;
@@ -185,14 +186,18 @@ function setupForms() {
     document.getElementById('closeBusinessGoalDetail').addEventListener('click', closeBusinessGoalDetail);
     document.getElementById('closeBusinessGoalExtend').addEventListener('click', closeBusinessGoalExtend);
     document.getElementById('cancelBusinessGoalExtend').addEventListener('click', closeBusinessGoalExtend);
-    document.getElementById('businessGoalDetailModal').addEventListener('click', event => {
+    const businessGoalDetailModal = document.getElementById('businessGoalDetailModal');
+    businessGoalDetailModal.addEventListener('click', event => {
         if (event.target.id === 'businessGoalDetailModal') closeBusinessGoalDetail();
     });
+    businessGoalDetailModal.addEventListener('click', handleBusinessGoalsClick);
+    businessGoalDetailModal.addEventListener('change', handleBusinessGoalsChange);
+    businessGoalDetailModal.addEventListener('submit', handleBusinessGoalWeekSubmit);
     document.getElementById('businessGoalExtendModal').addEventListener('click', event => {
         if (event.target.id === 'businessGoalExtendModal') closeBusinessGoalExtend();
     });
     document.getElementById('businessGoalExtendForm').addEventListener('submit', handleBusinessGoalExtendSubmit);
-    document.getElementById('businessGoalsSheet').addEventListener('click', handleBusinessGoalsClick);
+    document.getElementById('businessGoalsModal').addEventListener('click', handleBusinessGoalsClick);
     document.getElementById('businessGoalsSheet').addEventListener('change', handleBusinessGoalsChange);
     document.getElementById('businessGoalsSheet').addEventListener('submit', handleBusinessGoalWeekSubmit);
     document.getElementById('leaveBusinessTransaction').addEventListener('click', clearBusinessTransactionContext);
@@ -208,6 +213,8 @@ function setupForms() {
     document.getElementById('carryoverForm').addEventListener('submit', saveCarryoverEditor);
     document.getElementById('carryoverCategoryList').addEventListener('input', updateCarryoverDraftTotal);
     document.getElementById('dailySpendingCalendar').addEventListener('click', handleDailySpendingDayClick);
+    document.getElementById('openMiniExpenseView').addEventListener('click', () => setMiniExpenseViewVisible(true));
+    document.getElementById('backToPersonalBudgets').addEventListener('click', () => setMiniExpenseViewVisible(false));
     document.getElementById('todoDate').value = selectedTodoDate;
     document.getElementById('repeatTodoDate').value = repeatTodoDate;
     document.getElementById('todoOwner').addEventListener('change', updateTodoAddLimit);
@@ -285,6 +292,7 @@ async function loadDashboard() {
 
     // Update category spending bars
     displayCategorySpending(summary.categorySpending);
+    displayCategorySpending(summary.categorySpending, 'miniExpenseCategoryBars', true);
     await loadBusinessTransactions();
     renderBusinessDashboard();
 
@@ -293,9 +301,11 @@ async function loadDashboard() {
     if (transactionsData && transactionsData.transactions) {
         renderDailySpendingCalendar(transactionsData.transactions, currentMonth);
         displayRecentTransactions(transactionsData.transactions.filter(transaction => !transaction.businessId));
+        renderMiniExpenseHistory(transactionsData.transactions);
     } else {
         renderDailySpendingCalendar([], currentMonth);
         displayRecentTransactions([]);
+        renderMiniExpenseHistory([]);
     }
 }
 
@@ -1770,6 +1780,25 @@ function renderDailySpendingCalendar(transactions, month) {
     renderDailySpendingDetails(selectedCalendarDate);
 }
 
+function getMiniExpenseCategoryIds() {
+    const miniCategoryIds = new Set(categories
+        .filter(category => category.type === 'expense' && !category.businessId &&
+            category.name.trim().toLocaleLowerCase() === 'to mini')
+        .map(category => category.categoryId));
+    let addedCategory = true;
+    while (addedCategory) {
+        addedCategory = false;
+        categories.forEach(category => {
+            if (category.type === 'expense' && !category.businessId && category.parentCategoryId &&
+                miniCategoryIds.has(category.parentCategoryId) && !miniCategoryIds.has(category.categoryId)) {
+                miniCategoryIds.add(category.categoryId);
+                addedCategory = true;
+            }
+        });
+    }
+    return miniCategoryIds;
+}
+
 function handleDailySpendingDayClick(event) {
     const dayButton = event.target.closest('[data-calendar-date]');
     if (!dayButton) return;
@@ -1783,21 +1812,7 @@ function renderDailySpendingDetails(date) {
     const expenses = calendarTransactions.filter(transaction =>
         transaction.type === 'expense' && transaction.date === date
     );
-    const toMiniRoots = new Set(categories
-        .filter(category => category.type === 'expense' && !category.businessId &&
-            category.name.trim().toLocaleLowerCase() === 'to mini')
-        .map(category => category.categoryId));
-    let addedRoot = true;
-    while (addedRoot) {
-        addedRoot = false;
-        categories.forEach(category => {
-            if (category.type === 'expense' && !category.businessId && category.parentCategoryId &&
-                toMiniRoots.has(category.parentCategoryId) && !toMiniRoots.has(category.categoryId)) {
-                toMiniRoots.add(category.categoryId);
-                addedRoot = true;
-            }
-        });
-    }
+    const toMiniRoots = getMiniExpenseCategoryIds();
 
     let personalTotal = 0;
     let toMiniTotal = 0;
@@ -1854,16 +1869,24 @@ function renderDailySpendingDetails(date) {
         </section>`;
 }
 
-function displayCategorySpending(categorySpending) {
-    const container = document.getElementById('categoryBars');
+function setMiniExpenseViewVisible(isVisible) {
+    document.getElementById('personalBudgetView').hidden = isVisible;
+    document.getElementById('miniExpenseView').hidden = !isVisible;
+}
+
+function displayCategorySpending(categorySpending, containerId = 'categoryBars', miniOnly = false) {
+    const container = document.getElementById(containerId);
     container.innerHTML = '';
     categorySpending = categorySpending || {};
 
     const expenseCategories = categories.filter(c =>
-        c.type === 'expense' && !c.parentCategoryId && !c.businessId
+        c.type === 'expense' && !c.parentCategoryId && !c.businessId &&
+        (c.name.trim().toLocaleLowerCase() === 'to mini') === miniOnly
     );
     if (expenseCategories.length === 0) {
-        container.innerHTML = '<p class="empty-state">No expenses recorded yet</p>';
+        container.innerHTML = miniOnly
+            ? '<p class="mini-expense-empty">No Mini-expense category is set up yet.</p>'
+            : '<p class="empty-state">No expenses recorded yet</p>';
         return;
     }
 
@@ -1952,6 +1975,22 @@ function displayRecentTransactions(transactions) {
     }
 
     container.innerHTML = transactions.map(txn => createTransactionCard(txn)).join('');
+}
+
+function renderMiniExpenseHistory(transactions) {
+    const container = document.getElementById('miniExpenseTransactions');
+    const miniCategoryIds = getMiniExpenseCategoryIds();
+    const miniExpenses = transactions
+        .filter(transaction => transaction.type === 'expense' && !transaction.businessId &&
+            miniCategoryIds.has(transaction.categoryId))
+        .sort((first, second) => second.date.localeCompare(first.date));
+    const total = miniExpenses.reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0);
+
+    document.getElementById('miniExpenseHistoryMonth').textContent = formatMonthDisplay(currentMonth);
+    document.getElementById('miniExpenseHistoryTotal').textContent = formatCurrency(total);
+    container.innerHTML = miniExpenses.length
+        ? miniExpenses.map(transaction => createTransactionCard(transaction)).join('')
+        : '<p class="mini-expense-empty">No Mini expenses recorded this month.</p>';
 }
 
 // ================ ADD TRANSACTION ================
@@ -2453,7 +2492,12 @@ async function openBusinessGoalsSheet(focusBusinessId = null) {
     }
     businessGoalsByMonth = data.months;
     businessGoalsDirtyMonths = new Set();
-    businessGoalsExpandedBusinesses = new Set();
+    businessGoalsActiveListExpanded = false;
+    const businesses = getBusinessCategories();
+    const initialBusinessId = businesses.some(item => item.categoryId === focusBusinessId)
+        ? focusBusinessId
+        : businesses[0]?.categoryId;
+    businessGoalsExpandedBusinesses = new Set(initialBusinessId ? [initialBusinessId] : []);
     businessGoalsStartMonth = currentMonth;
     businessGoalsOpenMonth = currentMonth;
     businessGoalsSelectedWeek = getBusinessGoalWeekStart(getLocalDateString(new Date()));
@@ -2840,15 +2884,17 @@ function renderAllBusinessGoalsWeek() {
                    const business = categories.find(item => item.categoryId === businessId);
                    return `<article class="business-goal-review">
                                <strong>${escapeHtml(business?.name || 'Business')} · ${escapeHtml(goal.text)} — Your goal target date has arrived. What would you like to do?</strong>
-                               <button type="button" class="btn btn-small" data-goal-action="open-goal"
-                                   data-business-id="${escapeHtml(businessId)}" data-month="${month}"
-                                   data-goal-id="${escapeHtml(goal.id)}">Review pending tasks</button>
-                               <button type="button" class="btn btn-small" data-goal-action="complete-goal"
-                                   data-business-id="${escapeHtml(businessId)}" data-month="${month}"
-                                   data-goal-id="${escapeHtml(goal.id)}">Yes, mark complete</button>
-                               <button type="button" class="btn btn-small" data-goal-action="extend-goal"
-                                   data-business-id="${escapeHtml(businessId)}" data-month="${month}"
-                                   data-goal-id="${escapeHtml(goal.id)}">Extend goal</button>
+                               <div class="business-goal-review-actions">
+                                   <button type="button" class="btn btn-small btn-primary" data-goal-action="open-goal"
+                                       data-business-id="${escapeHtml(businessId)}" data-month="${month}"
+                                       data-goal-id="${escapeHtml(goal.id)}">Review tasks</button>
+                                   <button type="button" class="btn btn-small business-goal-review-complete" data-goal-action="complete-goal"
+                                       data-business-id="${escapeHtml(businessId)}" data-month="${month}"
+                                       data-goal-id="${escapeHtml(goal.id)}">Mark complete</button>
+                                   <button type="button" class="btn btn-small" data-goal-action="extend-goal"
+                                       data-business-id="${escapeHtml(businessId)}" data-month="${month}"
+                                       data-goal-id="${escapeHtml(goal.id)}">Extend goal</button>
+                               </div>
                            </article>`;
                }).join('')}
            </section>`
@@ -2860,30 +2906,34 @@ function renderAllBusinessGoalsWeek() {
     );
     const groups = getBusinessCategories().map(business => {
         const tasks = weekTodos.filter(item => item.businessId === business.categoryId);
+        if (!tasks.length) return '';
         return `<section class="business-goals-week-business">
                     <h4>${escapeHtml(business.icon || '🏢')} ${escapeHtml(business.name)}</h4>
-                    ${tasks.length ? `<ul class="business-goal-week-list">${tasks.map(({ month, businessId, goal, todo }) => `
+                    <ul class="business-goal-week-list">${tasks.map(({ month, businessId, goal, todo }) => `
                         <li class="${todo.done ? 'done' : ''}">
                             <label><input type="checkbox" data-goal-action="toggle-todo" data-month="${month}"
                                 data-business-id="${escapeHtml(businessId)}" data-goal-id="${escapeHtml(goal.id)}"
                                 data-item-id="${escapeHtml(todo.id)}" ${todo.done ? 'checked' : ''}>
                         <span><strong>${escapeHtml(goal.text)}:</strong> ${escapeHtml(todo.text)}${todo.weekStart !== businessGoalsSelectedWeek ? '<small class="business-goal-carried-label">Carried forward</small>' : ''}</span></label>
-                        </li>`).join('')}</ul>` : '<p class="business-goals-empty">No open tasks this week.</p>'}
+                        </li>`).join('')}</ul>
                 </section>`;
     }).join('');
-    return `${overdueReview}<section class="business-goals-all-week" aria-label="All business todos this week">
+    return `${overdueReview}<section class="business-goals-all-week" aria-label="Weekly action board">
                 <div class="business-goals-week-heading">
-                    <h3>All-business weekly calendar</h3>
+                    <div class="business-goals-week-copy">
+                        <span class="business-goals-eyebrow">YOUR WEEK, AT A GLANCE</span>
+                        <h3>Weekly action board</h3>
+                        <p>${weekTodos.length ? `${weekTodos.length} open ${weekTodos.length === 1 ? 'action' : 'actions'} across your businesses` : 'A clear view of the actions moving each goal forward.'}</p>
+                    </div>
                     <div class="business-goals-week-controls">
                         <button type="button" class="calendar-nav" data-goal-action="shift-week" data-offset="-1" aria-label="Previous week">‹</button>
-                        <strong>Week of ${escapeHtml(formatBusinessGoalWeek(businessGoalsSelectedWeek))}</strong>
+                        <strong>${escapeHtml(formatBusinessGoalWeek(businessGoalsSelectedWeek))}</strong>
                         <button type="button" class="calendar-nav" data-goal-action="shift-week" data-offset="1" aria-label="Next week">›</button>
-                        <span class="business-goals-week-save-status">${businessGoalsDirtyMonths.size ? 'Carryover updates need saving below.' : ''}</span>
                     </div>
                 </div>
-                <p class="business-goals-save-status" data-goals-global-status>${businessGoalsDirtyMonths.size ? 'Unsaved changes' : ''}</p>
-                <div class="business-goals-week-businesses">${groups || '<p class="business-goals-empty">Add a business to get started.</p>'}</div>
-            </section><h3 class="business-goals-business-list-heading">All businesses</h3>`;
+                <p class="business-goals-week-save-status" data-goals-global-status>${businessGoalsDirtyMonths.size ? 'Changes need saving below.' : ''}</p>
+                <div class="business-goals-week-businesses">${groups || `<div class="business-goals-week-empty"><strong>A lighter week?</strong><span>No open tasks planned for this week. Open a business below to create a goal and schedule its first actions.</span></div>`}</div>
+            </section>`;
 }
 
 function renderBusinessGoalCardGoal(month, business, goal) {
@@ -2901,6 +2951,33 @@ function renderBusinessGoalCardGoal(month, business, goal) {
             <span class="business-goal-card-link">View weekly plan <span aria-hidden="true">→</span></span>
         </button>
     </article>`;
+}
+
+function renderBusinessGoalsActiveList(goalEntries) {
+    const activeGoals = goalEntries.filter(({ goal }) => goal.status !== 'completed');
+    if (!businessGoalsActiveListExpanded || !activeGoals.length) return '';
+
+    return `<section class="business-goals-active-list" id="businessGoalsActiveList" aria-labelledby="businessGoalsActiveHeading">
+        <div class="business-goals-active-heading">
+            <div><span class="business-goals-eyebrow">IN PROGRESS</span><h3 id="businessGoalsActiveHeading">Your active goals</h3>
+                <p>Open a plan to review its weekly actions, or mark the goal complete.</p></div>
+            <button type="button" class="business-goals-active-collapse" data-goal-action="toggle-active-goals" aria-expanded="true">Hide goals</button>
+        </div>
+        <div class="business-goals-active-cards">${activeGoals.map(({ month, businessId, goal }) => {
+            const business = categories.find(item => item.categoryId === businessId);
+            const progress = getBusinessGoalProgress(goal);
+            return `<article class="business-goals-active-card">
+                <div class="business-goals-active-card-business">${escapeHtml(business?.icon || '🏢')} ${escapeHtml(business?.name || 'Business')}</div>
+                <h4>${escapeHtml(goal.text)}</h4>
+                <div class="business-goals-active-card-meta"><span>Due ${escapeHtml(formatTodoDate(goal.targetDate))}</span><span>${progress.completed}/${progress.total} tasks done</span></div>
+                <progress max="100" value="${progress.percent}" aria-label="${progress.percent}% of tasks complete"></progress>
+                <div class="business-goals-active-card-actions">
+                    <button type="button" class="btn" data-goal-action="open-goal" data-business-id="${escapeHtml(businessId)}" data-month="${month}" data-goal-id="${escapeHtml(goal.id)}">View plan</button>
+                    <button type="button" class="btn btn-primary" data-goal-action="complete-goal" data-business-id="${escapeHtml(businessId)}" data-month="${month}" data-goal-id="${escapeHtml(goal.id)}">Mark complete</button>
+                </div>
+            </article>`;
+        }).join('')}</div>
+    </section>`;
 }
 
 function getBusinessGoalsForMonth(month, businessId) {
@@ -2952,18 +3029,38 @@ function renderBusinessGoalsSheet() {
     const monthGoals = allGoalEntries.filter(({ goal }) => goal.status === 'completed'
         ? goal.createdDate.slice(0, 7) === month || goal.completedAt?.slice(0, 7) === month
         : goal.createdDate.slice(0, 7) === month || goal.targetDate.slice(0, 7) === month);
+    const activeGoals = allGoalEntries.filter(({ goal }) => goal.status !== 'completed');
+    if (!activeGoals.length) businessGoalsActiveListExpanded = false;
+    const plannedThisWeek = activeGoals.flatMap(({ goal }) => (goal.todos || [])
+        .filter(todo => isBusinessGoalTodoInWeek(todo, businessGoalsSelectedWeek)));
+    const openThisWeek = plannedThisWeek.filter(todo => !todo.done).length;
+    const completedThisWeek = plannedThisWeek.filter(todo => todo.done).length;
     const visibleGoals = business => allGoalEntries.filter(({ businessId }) => businessId === business.categoryId);
-    const monthTodos = allGoalEntries.flatMap(({ goal }) => (goal.todos || []).filter(todo => isBusinessGoalTodoInWeek(todo, businessGoalsSelectedWeek)));
     const panels = businesses.map(business => renderBusinessGoalPanel(month, business, visibleGoals(business))).join('');
     const dirty = businessGoalsDirtyMonths.size > 0;
-    const monthName = formatMonthDisplay(month);
-    const monthSection = `<section class="business-goals-month is-open" data-goals-month-section="${month}">
-        <div class="business-goals-month-toggle"><button type="button" class="calendar-nav" data-goal-action="shift-month" data-offset="-1" aria-label="Previous month">‹</button>
-        <span class="business-goals-month-name">${escapeHtml(monthName)}</span><span class="business-goals-month-summary">${monthGoals.length} goals · ${monthTodos.length} weekly tasks</span>
-        <button type="button" class="calendar-nav" data-goal-action="shift-month" data-offset="1" aria-label="Next month">›</button></div>
-        <div class="business-goals-month-details" data-goals-month-details="${month}"><div class="business-goals-save-row"><span class="business-goals-save-status" data-goals-status="${month}">${dirty ? 'Unsaved changes · ' : ''}${monthGoals.length} goals across ${businesses.length} businesses</span><button type="button" class="btn btn-primary btn-small" data-goal-action="save-all" ${dirty ? '' : 'disabled'}>Save changes</button></div>
-        <div class="business-goals-business-panels">${panels}</div></div></section>`;
-    sheet.innerHTML = `${renderAllBusinessGoalsWeek()}<div class="business-goals-month-list">${monthSection}</div>`;
+    const progressOverview = `<section class="business-goals-overview" aria-label="Business goals summary">
+        <div class="business-goals-overview-copy">
+            <span class="business-goals-eyebrow">A LITTLE PROGRESS ADDS UP</span>
+            <h3>Make room for your next big win.</h3>
+            <p>Keep goals clear, break them into weekly actions, and celebrate every step forward.</p>
+        </div>
+        <div class="business-goals-overview-stats">
+            <button type="button" class="business-goals-overview-stat is-interactive" data-goal-action="toggle-active-goals"
+                aria-expanded="${businessGoalsActiveListExpanded}" ${activeGoals.length ? '' : 'disabled'}>
+                <strong>${activeGoals.length}</strong><span>Active goals</span><small>${businessGoalsActiveListExpanded ? 'Hide goals' : 'View goals'} <span aria-hidden="true">→</span></small>
+            </button>
+            <div><strong>${openThisWeek}</strong><span>Open this week</span></div>
+            <div><strong>${completedThisWeek}</strong><span>Done this week</span></div>
+        </div>
+    </section>`;
+    const monthSection = `<section class="business-goals-month-list" data-goals-month-section="${month}">
+        <div class="business-goals-business-list-heading">
+            <div><span class="business-goals-eyebrow">PLANS BY BUSINESS</span><h3>Your businesses</h3>
+                <p>Goals stay here until they are complete, even when their target date is in another month.</p></div>
+        </div>
+        <div class="business-goals-save-row"><span class="business-goals-save-status" data-goals-status="${month}">${dirty ? 'Unsaved changes · ' : ''}${monthGoals.length} goals for ${formatMonthDisplay(month)} · ${businesses.length} businesses</span><button type="button" class="btn btn-primary btn-small" data-goal-action="save-all" ${dirty ? '' : 'disabled'}>Save changes</button></div>
+        <div class="business-goals-business-panels">${panels}</div></section>`;
+    sheet.innerHTML = `${progressOverview}${renderBusinessGoalsActiveList(allGoalEntries)}${renderAllBusinessGoalsWeek()}${monthSection}`;
     if (focusBusiness) {
         sheet.querySelectorAll(`.business-goal-panel[data-business-id="${CSS.escape(focusBusiness.categoryId)}"]`)
             .forEach(element => element.classList.add('business-goals-focused'));
@@ -3039,6 +3136,14 @@ function handleBusinessGoalsClick(event) {
     if (!button) return;
     const action = button.dataset.goalAction;
     const month = button.dataset.month;
+    if (action === 'toggle-active-goals') {
+        businessGoalsActiveListExpanded = !businessGoalsActiveListExpanded;
+        renderBusinessGoalsSheet();
+        if (businessGoalsActiveListExpanded) {
+            document.getElementById('businessGoalsActiveList')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        return;
+    }
     if (action === 'shift-month') {
         const [year, monthNumber] = (businessGoalsOpenMonth || currentMonth).split('-').map(Number);
         const shifted = new Date(year, monthNumber - 1 + Number(button.dataset.offset), 1);
@@ -3086,10 +3191,14 @@ function handleBusinessGoalsClick(event) {
     }
     if (action === 'complete-goal') {
         const goal = getBusinessGoalPanelRecord(button).goals.find(item => item.id === button.dataset.goalId);
-        if (goal && !window.confirm('Mark this goal complete? All weekly tasks, including unfinished tasks, will remain in its history.')) return;
+        if (goal && !window.confirm('Mark this goal complete? All unfinished weekly tasks will also be marked complete.')) return;
         if (goal) {
             goal.status = 'completed';
             goal.completedAt = getLocalDateString(new Date());
+            (goal.todos || []).forEach(todo => {
+                todo.done = true;
+                todo.carryoverWeeks = [];
+            });
         }
         markBusinessGoalsDirty(month);
         renderBusinessGoalsSheet();

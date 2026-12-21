@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>MeenuShri App</title>
-    <link rel="stylesheet" href="css/style.css?v=20261212-1">
+    <link rel="stylesheet" href="css/style.css?v=20261221-1">
 </head>
 <body>
     <main id="authScreen" class="auth-screen">
@@ -74,8 +74,39 @@
             </div>
 
             <div class="category-spending">
-                <h2>Personal expense categories &amp; budgets</h2>
-                <div id="categoryBars"></div>
+                <div id="personalBudgetView">
+                    <div class="category-spending-heading">
+                        <h2>Personal expense categories &amp; budgets</h2>
+                        <button type="button" id="openMiniExpenseView" class="mini-expense-entry">
+                            <span aria-hidden="true">💛</span>
+                            <span>Mini-expense</span>
+                            <span class="mini-expense-entry-arrow" aria-hidden="true">→</span>
+                        </button>
+                    </div>
+                    <div id="categoryBars"></div>
+                </div>
+                <section id="miniExpenseView" class="mini-expense-view" hidden aria-labelledby="miniExpenseTitle">
+                    <button type="button" id="backToPersonalBudgets" class="mini-expense-back">← All personal budgets</button>
+                    <div class="mini-expense-welcome">
+                        <span class="mini-expense-eyebrow">A little space just for you</span>
+                        <h2 id="miniExpenseTitle"><span aria-hidden="true">💛</span> Mini's expenses</h2>
+                        <p>Your categories, spending and monthly budgets at a glance.</p>
+                    </div>
+                    <div id="miniExpenseCategoryBars"></div>
+                    <section class="mini-expense-history" aria-labelledby="miniExpenseHistoryTitle">
+                        <div class="mini-expense-history-heading">
+                            <div>
+                                <span class="mini-expense-eyebrow">Your activity</span>
+                                <h3 id="miniExpenseHistoryTitle">Expense history</h3>
+                            </div>
+                            <div class="mini-expense-history-total">
+                                <span id="miniExpenseHistoryMonth"></span>
+                                <strong id="miniExpenseHistoryTotal">₹0</strong>
+                            </div>
+                        </div>
+                        <div id="miniExpenseTransactions"></div>
+                    </section>
+                </section>
             </div>
 
             <section class="businesses-section" aria-labelledby="businessDashboardTitle">
@@ -646,22 +677,28 @@
     </div>
 
     <div id="businessGoalsModal" class="modal" aria-hidden="true">
-        <div class="modal-content business-goals-modal" role="dialog" aria-modal="true" aria-labelledby="businessGoalsTitle">
-            <button type="button" class="close" id="closeBusinessGoals" aria-label="Close">&times;</button>
-            <div class="business-goals-heading">
-                <div>
+        <section class="modal-content business-goals-modal" role="dialog" aria-modal="true" aria-labelledby="businessGoalsTitle">
+            <header class="business-goals-heading">
+                <div class="business-goals-heading-copy">
+                    <span class="business-goals-eyebrow">YOUR BUSINESS PLAYBOOK</span>
                     <h2 id="businessGoalsTitle">Business goals</h2>
-                    <p class="todo-muted">Expand a business to add goals and action-focused weekly tasks. Plans continue through each goal's target date, and all businesses share one weekly calendar.</p>
+                    <p>Turn big ideas into steady, week-by-week progress.</p>
                 </div>
-                <div class="business-goals-year-controls">
-                    <span class="business-goals-range-spacer" aria-hidden="true"></span>
-                    <strong id="businessGoalsRange"></strong>
-                    <span class="business-goals-range-spacer" aria-hidden="true"></span>
+                <div class="business-goals-heading-actions">
+                    <div class="business-goals-period">
+                        <span>Start new goals in</span>
+                        <div class="business-goals-period-controls">
+                            <button type="button" class="calendar-nav" data-goal-action="shift-month" data-offset="-1" aria-label="Previous month">‹</button>
+                            <strong id="businessGoalsRange"></strong>
+                            <button type="button" class="calendar-nav" data-goal-action="shift-month" data-offset="1" aria-label="Next month">›</button>
+                        </div>
+                    </div>
+                    <button type="button" class="business-goals-close" id="closeBusinessGoals" aria-label="Close business goals">&times;</button>
                 </div>
-            </div>
+            </header>
             <div id="businessGoalsFocusLabel" class="business-goals-focus" hidden></div>
             <div id="businessGoalsSheet" class="business-goals-sheet"></div>
-        </div>
+        </section>
     </div>
 
     <div id="businessGoalCreateModal" class="modal business-goal-create-overlay" aria-hidden="true">
@@ -768,7 +805,7 @@
     <script src="js/auth.js"></script>
     <script src="js/config.js"></script>
     <script src="js/api.js?v=20261201-1"></script>
-    <script src="js/app.js?v=20261212-2"></script>
+    <script src="js/app.js?v=20261221-1"></script>
     <script src="js/balanced-life.js?v=20261212-1"></script>
 </body>
 </html>

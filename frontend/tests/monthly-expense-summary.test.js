@@ -3,10 +3,13 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const source = fs.readFileSync('frontend/js/app.js', 'utf8');
+const helperStart = source.indexOf('function getMiniExpenseCategoryIds(');
+const helperEnd = source.indexOf('\nfunction handleDailySpendingDayClick(', helperStart);
 const start = source.indexOf('function renderDailySpendingDetails(');
 const end = source.indexOf('\nfunction displayCategorySpending(', start);
 assert.notEqual(start, -1, 'daily spending details renderer exists');
 assert.notEqual(end, -1, 'daily spending details renderer has a following function');
+assert.notEqual(helperStart, -1, 'Mini expense category helper exists');
 
 const context = {
     calendarTransactions: [
@@ -36,7 +39,7 @@ const context = {
 };
 
 vm.createContext(context);
-vm.runInContext(source.slice(start, end), context);
+vm.runInContext(`${source.slice(helperStart, helperEnd)}\n${source.slice(start, end)}`, context);
 context.renderDailySpendingDetails('2026-12-01');
 
 assert.match(context.details.innerHTML, /Total expenses <strong>₹10<\/strong>/);
