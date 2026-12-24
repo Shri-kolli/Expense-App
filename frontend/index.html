@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>MeenuShri App</title>
-    <link rel="stylesheet" href="css/style.css?v=20261221-1">
+    <link rel="stylesheet" href="css/style.css?v=20261221-3">
 </head>
 <body>
     <main id="authScreen" class="auth-screen">
@@ -145,7 +145,7 @@
                 <div id="dailySpendingDetails" class="daily-spending-details" hidden></div>
             </section>
 
-            <div class="recent-transactions">
+            <div id="recentTransactionsSection" class="recent-transactions">
                 <h2>Transactions this month</h2>
                 <div id="recentTransactionsList"></div>
             </div>
@@ -177,6 +177,25 @@
                 <div class="balanced-life-section-heading"><div><span class="balanced-life-eyebrow">Small moments, made a priority</span><h2 id="monthlyExperiencesTitle">Monthly Experiences</h2></div>
                     <div class="balanced-life-period-nav"><button type="button" class="calendar-nav" data-balanced-shift="month" data-offset="-1" aria-label="Previous month">‹</button><strong id="balancedMonthLabel"></strong><button type="button" class="calendar-nav" data-balanced-shift="month" data-offset="1" aria-label="Next month">›</button></div></div>
                 <div id="balancedMonthlySummary" class="balanced-life-summary"></div><p id="balancedLifeSaveStatus" class="balanced-life-save-status" role="status" aria-live="polite"></p><div id="balancedMonthlyActivities" class="balanced-life-grid"></div>
+                <section class="balanced-life-schedule" aria-labelledby="balancedLifeScheduleTitle">
+                    <div class="balanced-life-section-heading">
+                        <div>
+                            <span class="balanced-life-eyebrow">A gentle nudge for the month</span>
+                            <h3 id="balancedLifeScheduleTitle">Plan experiences on your calendar</h3>
+                            <p>Choose an experience, click dates to add or remove them, then save. Only saved dates create Hubby Todos.</p>
+                        </div>
+                        <strong id="balancedLifeScheduleMonth"></strong>
+                    </div>
+                    <p id="balancedLifeScheduleStatus" class="balanced-life-schedule-status" role="status" aria-live="polite">Expand a monthly experience and choose “Add to calendar” to get started.</p>
+                    <div class="balanced-life-schedule-actions">
+                        <button type="button" id="balancedLifeScheduleSave" class="btn btn-primary" hidden>Save schedule</button>
+                        <button type="button" id="balancedLifeScheduleDiscard" class="btn" hidden>Discard changes</button>
+                    </div>
+                    <div class="balanced-life-schedule-weekdays" aria-hidden="true">
+                        <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+                    </div>
+                    <div id="balancedLifeScheduleCalendar" class="balanced-life-schedule-calendar" role="grid" aria-label="Balanced Life experience calendar"></div>
+                </section>
             </section>
             <section class="balanced-life-section balanced-life-travel" aria-labelledby="annualTravelTitle">
                 <div class="balanced-life-section-heading"><div><span class="balanced-life-eyebrow">Make room for a change of scenery</span><h2 id="annualTravelTitle">Annual Travel Goals</h2></div>
@@ -615,6 +634,28 @@
         </div>
     </div>
 
+    <div id="todoEditModal" class="modal" aria-hidden="true">
+        <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="todoEditTitle">
+            <button type="button" class="close" id="closeTodoEditModal" aria-label="Close">&times;</button>
+            <h2 id="todoEditTitle">Edit or move task</h2>
+            <p class="todo-muted">Update the task or move it to another day. Half-done tasks can still be continued on a chosen date.</p>
+            <form id="todoEditForm">
+                <div class="form-group">
+                    <label for="todoEditName">Task</label>
+                    <input type="text" id="todoEditName" maxlength="160" required>
+                </div>
+                <div class="form-group">
+                    <label for="todoEditDate">Date</label>
+                    <input type="date" id="todoEditDate" required>
+                </div>
+                <div class="modal-actions">
+                    <button type="submit" class="btn btn-primary">Save task</button>
+                    <button type="button" class="btn" id="cancelTodoEdit">Cancel</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <div id="repeatTodoModal" class="modal">
         <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="repeatTodoModalTitle">
             <button type="button" class="close" id="closeRepeatTodoModal" aria-label="Close">&times;</button>
@@ -805,7 +846,7 @@
     <script src="js/auth.js"></script>
     <script src="js/config.js"></script>
     <script src="js/api.js?v=20261201-1"></script>
-    <script src="js/app.js?v=20261221-1"></script>
-    <script src="js/balanced-life.js?v=20261212-1"></script>
+    <script src="js/app.js?v=20261221-3"></script>
+    <script src="js/balanced-life.js?v=20261221-3"></script>
 </body>
 </html>

@@ -35,7 +35,8 @@ aws configure
 - ✅ **Carryover Balance** - Automatic month-to-month balance tracking
 - ✅ **Transaction History** - View, filter, edit, and delete any transaction
 - ✅ **Monthly Summaries** - Automatic calculation of monthly totals
-- ✅ **Household Todo List** - Shared daily lists, weekly repeat tasks, optional checkpoints, calendar history/planning, and month-to-date rewards
+- ✅ **Household Todo List** - Shared daily lists, weekly repeat tasks, optional checkpoints, editable/reschedulable open tasks, calendar history/planning, and month-to-date rewards
+- ✅ **Balanced Life scheduling** - Draft monthly experience dates and save them to create Hubby Todos; schedule only up to the target minus manually completed experiences, and remove saved dates from both places when saved
 - Todo rewards are calculated separately for each selected month: regular tasks qualify at 4 tasks/day and repeat tasks at 5 scheduled tasks/day; each reward is the configured base amount (₹300 by default) × completed ÷ total tasks. They never change expense or income transactions or carry into another month.
 - ✅ **Jewellery Inventory** - Maintain expandable Gold, Silver, and Diamond lists by location, with PIN-gated editing and a review of changes before saving
 

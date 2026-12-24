@@ -13,6 +13,7 @@ let repeatTodosForToday = [];
 let repeatTodoDate = getLocalDateString(new Date());
 let repeatTodoCalendarMonth = repeatTodoDate.slice(0, 7);
 let pendingHalfDoneTodo = null;
+let pendingTodoEdit = null;
 let businessTransactions = {};
 let businessGoalsByMonth = {};
 let businessGoalsStartMonth = currentMonth;
@@ -215,6 +216,7 @@ function setupForms() {
     document.getElementById('dailySpendingCalendar').addEventListener('click', handleDailySpendingDayClick);
     document.getElementById('openMiniExpenseView').addEventListener('click', () => setMiniExpenseViewVisible(true));
     document.getElementById('backToPersonalBudgets').addEventListener('click', () => setMiniExpenseViewVisible(false));
+    document.getElementById('categoryBars').addEventListener('click', handlePersonalCategoryHistoryClick);
     document.getElementById('todoDate').value = selectedTodoDate;
     document.getElementById('repeatTodoDate').value = repeatTodoDate;
     document.getElementById('todoOwner').addEventListener('change', updateTodoAddLimit);
@@ -261,6 +263,9 @@ function setupForms() {
     document.getElementById('halfDoneForm').addEventListener('submit', handleSaveHalfDone);
     document.getElementById('closeHalfDoneModal').addEventListener('click', closeHalfDoneModal);
     document.getElementById('cancelHalfDone').addEventListener('click', closeHalfDoneModal);
+    document.getElementById('todoEditForm').addEventListener('submit', handleTodoEditSubmit);
+    document.getElementById('closeTodoEditModal').addEventListener('click', closeTodoEditModal);
+    document.getElementById('cancelTodoEdit').addEventListener('click', closeTodoEditModal);
 
     // Initial category population
     populateCategoryDropdown('expense');
@@ -821,7 +826,7 @@ function createTodoCard(todo) {
             ? '<button type="button" class="todo-action-button" data-action="reopen">Undo done</button>'
             : `<button type="button" class="todo-action-button todo-done-button" data-action="complete">✓ Done</button>
                ${status === 'open'
-                    ? '<button type="button" class="todo-action-button todo-half-button" data-action="half-done">Half done</button>'
+                    ? '<button type="button" class="todo-action-button todo-half-button" data-action="half-done">Half done</button><button type="button" class="todo-action-button" data-action="edit-move">Edit / move</button>'
                     : ''}`}`;
     return `
         <article class="todo-card todo-status-${status}" data-todo-id="${escapeHtml(todo.todoId)}">
@@ -1531,6 +1536,10 @@ async function handleTodoAction(event) {
         openHalfDoneModal(todo);
         return;
     }
+    if (action === 'edit-move') {
+        openTodoEditModal(todo);
+        return;
+    }
     if (action === 'delete') {
         if (!confirm(`Remove "${todo.title}" from this day?`)) return;
         const result = await deleteTodo({
@@ -1653,6 +1662,54 @@ async function handleSaveHalfDone(event) {
 function closeHalfDoneModal() {
     document.getElementById('halfDoneModal').classList.remove('active');
     pendingHalfDoneTodo = null;
+}
+
+function openTodoEditModal(todo) {
+    if (todo.status !== 'open' || getTodoDuration(todo) !== 1) return;
+    pendingTodoEdit = todo;
+    document.getElementById('todoEditName').value = todo.title;
+    document.getElementById('todoEditDate').value = todo.date;
+    const modal = document.getElementById('todoEditModal');
+    modal.classList.add('active');
+    modal.setAttribute('aria-hidden', 'false');
+    document.getElementById('todoEditName').focus();
+}
+
+async function handleTodoEditSubmit(event) {
+    event.preventDefault();
+    if (!pendingTodoEdit) return;
+
+    const title = document.getElementById('todoEditName').value.trim();
+    const newDate = document.getElementById('todoEditDate').value;
+    if (!title || !newDate) return;
+
+    const todoData = {
+        todoId: pendingTodoEdit.todoId,
+        date: pendingTodoEdit.date,
+        newDate,
+        title
+    };
+    const previousDate = pendingTodoEdit.date;
+    if (newDate !== previousDate && isSameDayAfterTodoCutoff(newDate)) {
+        const overridePin = window.prompt('Today is past 11:00 AM IST. Enter the override PIN:');
+        if (overridePin === null) return;
+        todoData.overridePin = overridePin;
+    }
+
+    const result = await updateTodo(todoData);
+    if (!result?.todo) return;
+    selectedTodoDate = newDate;
+    todoCalendarMonth = newDate.slice(0, 7);
+    closeTodoEditModal();
+    await loadTodoPage();
+    showTodoMessage(newDate === previousDate ? 'Todo updated.' : 'Todo moved to the selected date.');
+}
+
+function closeTodoEditModal() {
+    const modal = document.getElementById('todoEditModal');
+    modal.classList.remove('active');
+    modal.setAttribute('aria-hidden', 'true');
+    pendingTodoEdit = null;
 }
 
 function handleTodoCalendarClick(event) {
@@ -1872,6 +1929,8 @@ function renderDailySpendingDetails(date) {
 function setMiniExpenseViewVisible(isVisible) {
     document.getElementById('personalBudgetView').hidden = isVisible;
     document.getElementById('miniExpenseView').hidden = !isVisible;
+    document.getElementById('openBalancedLife').hidden = isVisible;
+    document.getElementById('recentTransactionsSection').hidden = isVisible;
 }
 
 function displayCategorySpending(categorySpending, containerId = 'categoryBars', miniOnly = false) {
@@ -1914,6 +1973,14 @@ function displayCategorySpending(categorySpending, containerId = 'categoryBars',
         const limit = Math.max(0, baseLimit + carryover);
         const percentage = limit > 0 ? (spent / limit) * 100 : 0;
         const isOverLimit = spent > limit && baseLimit > 0;
+        const personalHistoryControl = miniOnly ? '' : `
+            <button type="button" class="category-history-toggle"
+                    data-category-history-toggle="${escapeHtml(cat.categoryId)}"
+                    aria-expanded="false" aria-controls="personal-history-${escapeHtml(cat.categoryId)}">
+                <span>Show expense history</span><span class="category-history-chevron" aria-hidden="true">⌄</span>
+            </button>
+            <div id="personal-history-${escapeHtml(cat.categoryId)}" class="category-history-panel" hidden></div>
+        `;
 
         const barDiv = document.createElement('div');
         barDiv.className = 'category-bar';
@@ -1935,6 +2002,7 @@ function displayCategorySpending(categorySpending, containerId = 'categoryBars',
                     </div>
                 </div>
             ` : ''}
+            ${personalHistoryControl}
             ${children.map(child => {
                 const childSpent = Number(categorySpending[child.categoryId] || 0);
                 const childCarryover = Number(summaryCarryover[child.categoryId] || 0);
@@ -1964,6 +2032,45 @@ function displayCategorySpending(categorySpending, containerId = 'categoryBars',
         `;
         container.appendChild(barDiv);
     });
+}
+
+function getPersonalCategoryHistoryTransactions(categoryId) {
+    const categoryIds = new Set([categoryId]);
+    let addedCategory = true;
+    while (addedCategory) {
+        addedCategory = false;
+        categories.forEach(category => {
+            if (category.type === 'expense' && !category.businessId && category.parentCategoryId &&
+                categoryIds.has(category.parentCategoryId) && !categoryIds.has(category.categoryId)) {
+                categoryIds.add(category.categoryId);
+                addedCategory = true;
+            }
+        });
+    }
+
+    return calendarTransactions
+        .filter(transaction => transaction.type === 'expense' && !transaction.businessId &&
+            categoryIds.has(transaction.categoryId))
+        .sort((first, second) => second.date.localeCompare(first.date));
+}
+
+function handlePersonalCategoryHistoryClick(event) {
+    const toggle = event.target.closest('[data-category-history-toggle]');
+    if (!toggle) return;
+    const panel = toggle.closest('.category-bar')?.querySelector('.category-history-panel');
+    if (!panel) return;
+
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute('aria-expanded', String(!panel.hidden));
+    toggle.querySelector('span').textContent = panel.hidden ? 'Show expense history' : 'Hide expense history';
+    toggle.querySelector('.category-history-chevron').textContent = panel.hidden ? '⌄' : '⌃';
+
+    if (!panel.hidden) {
+        const transactions = getPersonalCategoryHistoryTransactions(toggle.dataset.categoryHistoryToggle);
+        panel.innerHTML = transactions.length
+            ? transactions.map(transaction => createTransactionCard(transaction)).join('')
+            : '<p class="category-history-empty">No personal expenses in this month.</p>';
+    }
 }
 
 function displayRecentTransactions(transactions) {
@@ -3592,6 +3699,7 @@ window.onclick = function(event) {
     const halfDoneModal = document.getElementById('halfDoneModal');
     const repeatTodoModal = document.getElementById('repeatTodoModal');
     const salaryTaskModal = document.getElementById('salaryTaskModal');
+    const todoEditModal = document.getElementById('todoEditModal');
 
     if (event.target === categoryModal) {
         closeCategoryModal();
@@ -3606,4 +3714,5 @@ window.onclick = function(event) {
         closeRepeatTodoModal();
     }
     if (event.target === salaryTaskModal) closeSalaryTaskSheet();
+    if (event.target === todoEditModal) closeTodoEditModal();
 };

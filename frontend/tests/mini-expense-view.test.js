@@ -15,6 +15,8 @@ const containers = {
 const views = {
     personalBudgetView: { hidden: false },
     miniExpenseView: { hidden: true },
+    openBalancedLife: { hidden: false },
+    recentTransactionsSection: { hidden: false },
 };
 const context = {
     categories: [
@@ -29,6 +31,7 @@ const context = {
     },
     summaryCarryover: {},
     formatNumber: value => String(value),
+    escapeHtml: value => String(value),
 };
 
 vm.createContext(context);
@@ -42,14 +45,19 @@ assert.doesNotMatch(containers.categoryBars.children[0].innerHTML, /To Mini|Parl
 assert.equal(containers.miniExpenseCategoryBars.children.length, 1);
 assert.match(containers.miniExpenseCategoryBars.children[0].innerHTML, /To Mini/);
 assert.match(containers.miniExpenseCategoryBars.children[0].innerHTML, /Parlour/);
+assert.doesNotMatch(containers.miniExpenseCategoryBars.children[0].innerHTML, /Show expense history/);
 assert.doesNotMatch(containers.miniExpenseCategoryBars.children[0].innerHTML, /Home|Farm/);
 
 context.showMini(true);
 assert.equal(views.personalBudgetView.hidden, true);
 assert.equal(views.miniExpenseView.hidden, false);
+assert.equal(views.openBalancedLife.hidden, true);
+assert.equal(views.recentTransactionsSection.hidden, true);
 context.showMini(false);
 assert.equal(views.personalBudgetView.hidden, false);
 assert.equal(views.miniExpenseView.hidden, true);
+assert.equal(views.openBalancedLife.hidden, false);
+assert.equal(views.recentTransactionsSection.hidden, false);
 
 const categoryIdsStart = source.indexOf('function getMiniExpenseCategoryIds(');
 const categoryIdsEnd = source.indexOf('\nfunction handleDailySpendingDayClick(', categoryIdsStart);
@@ -99,5 +107,32 @@ assert.match(historyContainer.innerHTML, /Supplies/);
 assert.doesNotMatch(historyContainer.innerHTML, /Home|Business supply|Income/);
 assert.equal(historyTotal.textContent, '₹425');
 assert.equal(historyMonth.textContent, '2026-12');
+
+const categoryHistoryStart = source.indexOf('function getPersonalCategoryHistoryTransactions(');
+const categoryHistoryEnd = source.indexOf('\nfunction displayRecentTransactions(', categoryHistoryStart);
+assert.notEqual(categoryHistoryStart, -1, 'Personal category history selector exists');
+const categoryHistoryContext = {
+    categories: [
+        { categoryId: 'utilities', type: 'expense', name: 'Utilities' },
+        { categoryId: 'power', type: 'expense', name: 'Power', parentCategoryId: 'utilities' },
+        { categoryId: 'monthly', type: 'expense', name: 'Monthly', parentCategoryId: 'power' },
+        { categoryId: 'fuel', type: 'expense', name: 'Fuel' },
+        { categoryId: 'farm-cost', type: 'expense', name: 'Farm cost', parentCategoryId: 'utilities', businessId: 'farm' },
+    ],
+    calendarTransactions: [
+        { type: 'expense', categoryId: 'utilities', description: 'Water bill', amount: 40, date: '2026-12-01' },
+        { type: 'expense', categoryId: 'monthly', description: 'Electricity', amount: 70, date: '2026-12-20' },
+        { type: 'expense', categoryId: 'fuel', description: 'Car fuel', amount: 50, date: '2026-12-18' },
+        { type: 'expense', categoryId: 'farm-cost', description: 'Business fuel', amount: 90, date: '2026-12-21', businessId: 'farm' },
+        { type: 'income', categoryId: 'utilities', description: 'Refund', amount: 30, date: '2026-12-22' },
+    ],
+};
+vm.createContext(categoryHistoryContext);
+vm.runInContext(
+    `${source.slice(categoryHistoryStart, categoryHistoryEnd)}\nthis.getCategoryHistory = getPersonalCategoryHistoryTransactions;`,
+    categoryHistoryContext
+);
+const utilityHistory = categoryHistoryContext.getCategoryHistory('utilities');
+assert.deepEqual(Array.from(utilityHistory, transaction => transaction.description), ['Electricity', 'Water bill']);
 
 console.log('Mini expense view checks passed.');

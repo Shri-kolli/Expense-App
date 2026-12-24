@@ -446,6 +446,56 @@ header h1 {
     white-space: nowrap;
 }
 
+.category-history-toggle {
+    align-items: center;
+    background: transparent;
+    border: 0;
+    border-top: 1px solid #eceef6;
+    color: #6975b8;
+    cursor: pointer;
+    display: flex;
+    font: inherit;
+    font-size: 0.82rem;
+    justify-content: space-between;
+    margin-top: 12px;
+    padding: 11px 2px 0;
+    width: 100%;
+}
+
+.category-history-toggle:hover {
+    color: #4b5cb3;
+}
+
+.category-history-toggle:focus-visible {
+    border-radius: 4px;
+    outline: 3px solid #b7c0e8;
+    outline-offset: 3px;
+}
+
+.category-history-chevron {
+    font-size: 1.15rem;
+    line-height: 1;
+}
+
+.category-history-panel {
+    border-top: 1px solid #eceef6;
+    margin-top: 10px;
+    padding-top: 10px;
+}
+
+.category-history-panel .transaction-item {
+    background: #fff;
+    border-color: #eceef6;
+    margin-bottom: 8px;
+}
+
+.category-history-empty {
+    color: #777;
+    font-size: 0.88rem;
+    margin: 0;
+    padding: 8px 2px;
+}
+
 .progress-bar-container {
     background: #f0f0f0;
     border-radius: 10px;
@@ -3110,6 +3160,33 @@ header h1 {
 .balanced-life-done { background: #5c7e61; border: 0; border-radius: 10px; color: white; cursor: pointer; font: inherit; font-size: .92rem; font-weight: 750; min-height: 48px; padding: 10px 20px; }
 .balanced-life-done:disabled { cursor: not-allowed; opacity: .45; }
 .balanced-life-undo { background: transparent; border: 0; color: #718071; cursor: pointer; font: inherit; font-size: .8rem; min-height: 42px; }
+.balanced-life-plan-button { background: #eaf2e7; border: 1px solid #d5e4d1; border-radius: 10px; color: #436a4a; cursor: pointer; font: inherit; font-size: .8rem; font-weight: 700; min-height: 42px; padding: 8px 12px; }
+.balanced-life-plan-button:hover,.balanced-life-plan-button.is-selected { background: #dcebd8; }
+.balanced-life-schedule { background: #fff; border: 1px solid #e5e9df; border-radius: 18px; box-shadow: 0 5px 18px rgb(50 68 49 / 4%); margin-top: 20px; padding: clamp(14px,2.5vw,22px); }
+.balanced-life-schedule .balanced-life-section-heading { align-items: center; }
+.balanced-life-schedule h3 { color: #334438; font-size: clamp(1.05rem,2vw,1.3rem); margin: 5px 0; }
+.balanced-life-schedule .balanced-life-section-heading p { color: #748071; font-size: .85rem; line-height: 1.5; margin: 6px 0 0; max-width: 600px; }
+.balanced-life-schedule .balanced-life-section-heading > strong { color: #4f604f; white-space: nowrap; }
+.balanced-life-schedule-status { background: #f5f8f2; border-radius: 10px; color: #687869; font-size: .82rem; line-height: 1.5; margin: 0 0 14px; padding: 10px 12px; }
+.balanced-life-schedule-status[data-state="error"] { background: #fbefed; color: #a13d37; }
+.balanced-life-schedule-status[data-state="saving"] { background: #f8f3e8; color: #806b43; }
+.balanced-life-schedule-status[data-state="saved"] { background: #edf5e9; color: #446d4a; }
+.balanced-life-schedule-status[data-state="draft"] { background: #f8f3e8; color: #806b43; }
+.balanced-life-schedule-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 14px; }
+.balanced-life-schedule-actions button { min-height: 40px; }
+.balanced-life-schedule-todo.is-draft { background: #fbf2da; color: #735e2f; border: 1px dashed #d7bd77; }
+.balanced-life-schedule-weekdays,.balanced-life-schedule-calendar { display: grid; gap: 6px; grid-template-columns: repeat(7,minmax(0,1fr)); }
+.balanced-life-schedule-weekdays { color: #7d897a; font-size: .72rem; font-weight: 700; margin-bottom: 6px; text-align: center; }
+.balanced-life-schedule-day { background: #fafbf8; border: 1px solid #e8ede5; border-radius: 10px; color: #455447; cursor: pointer; display: flex; flex-direction: column; gap: 7px; min-height: 104px; min-width: 0; padding: 8px; text-align: left; }
+.balanced-life-schedule-day:hover:not(:disabled) { background: #f0f6ed; border-color: #b6ceb1; }
+.balanced-life-schedule-day:focus-visible { outline: 3px solid #9fbc9d; outline-offset: 2px; }
+.balanced-life-schedule-day:disabled { cursor: default; }
+.balanced-life-schedule-day.is-empty { background: transparent; border: 0; }
+.balanced-life-schedule-day.has-todos { background: #f7faf4; }
+.balanced-life-schedule-day-number { font-size: .8rem; font-weight: 750; }
+.balanced-life-schedule-day-todos { display: grid; gap: 4px; max-height: 72px; overflow-y: auto; }
+.balanced-life-schedule-todo { background: #e9f1e5; border-radius: 6px; color: #506851; display: block; font-size: .65rem; line-height: 1.35; overflow-wrap: anywhere; padding: 4px 5px; }
+.balanced-life-schedule-todo strong { font-size: .58rem; }
 .balanced-life-travel { background: #f0f4f7; border: 1px solid #e2e9ed; border-radius: 20px; padding: clamp(16px,3vw,26px); }
 .balanced-life-travel .balanced-life-done { background: #5d7588; }
 .balanced-life-notice { color: #818a7b; font-size: .8rem; text-align: center; }
@@ -3155,6 +3232,10 @@ header h1 {
     .balanced-life-card-toggle { min-height: 54px; padding: 9px 11px; }
     .balanced-life-card-at-a-glance { font-size: .7rem; gap: 7px; }
     .balanced-life-card-details .balanced-life-card-actions { gap: 4px; }
+    .balanced-life-schedule-weekdays,.balanced-life-schedule-calendar { gap: 3px; }
+    .balanced-life-schedule-day { border-radius: 7px; min-height: 82px; padding: 5px; }
+    .balanced-life-schedule-day-todos { max-height: 58px; }
+    .balanced-life-schedule-todo { font-size: .58rem; padding: 3px; }
     .balanced-life-entry { border-radius: 15px; margin: 14px 0; min-height: 82px; padding: 13px; }
     .balanced-life-page { border-radius: 0; margin: 0 calc(-1 * var(--page-gutter, 12px)) 20px; min-height: calc(100dvh - 80px); padding: 18px 14px calc(30px + env(safe-area-inset-bottom,0px)); }
     .balanced-life-page-header { align-items: start; gap: 13px; grid-template-columns: minmax(0,1fr) auto; margin-bottom: 25px; }

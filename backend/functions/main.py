@@ -1114,6 +1114,18 @@ def add_todo(body):
     owner = body.get('owner')
     if owner not in TODO_OWNERS:
         raise ValueError('Todo owner must be hubby or wifey')
+    balanced_life_experience = body.get('balancedLifeExperience', False)
+    if not isinstance(balanced_life_experience, bool):
+        raise ValueError('Balanced Life experience flag must be boolean')
+    if balanced_life_experience and (owner != 'hubby' or duration != 1):
+        raise ValueError('Balanced Life experiences must be single-day Hubby Todos')
+    balanced_life_activity_id = body.get('balancedLifeActivityId')
+    if balanced_life_activity_id is not None and (
+        not isinstance(balanced_life_activity_id, str)
+        or not balanced_life_activity_id.strip()
+        or len(balanced_life_activity_id) > 128
+    ):
+        raise ValueError('Balanced Life activity ID is invalid')
 
     ist = timezone(timedelta(hours=5, minutes=30))
     ist_now = datetime.now(ist)
@@ -1143,6 +1155,10 @@ def add_todo(body):
         'createdAt': now,
         'updatedAt': now
     }
+    if balanced_life_experience:
+        item['balancedLifeExperience'] = True
+        if balanced_life_activity_id:
+            item['balancedLifeActivityId'] = balanced_life_activity_id
     operations = [
         reserve_todo_slot(task_date, owner)
         for task_date in todo_dates(item)
@@ -1246,6 +1262,107 @@ def update_todo_daily_status(todo, key, day_date, done):
         raise
     return cors_response(200, {'todo': updated})
 
+def update_todo_details(todo_date, todo_id, todo, title, new_date, override_pin=None):
+    if validate_todo_duration(todo.get('durationDays', 1)) != 1:
+        raise ValueError('Only single-day todos can be edited or rescheduled')
+    if todo.get('status') != 'open':
+        raise TodoConflictError('Only an open todo can be edited or rescheduled')
+    if todo.get('owner') not in TODO_OWNERS:
+        raise ValueError('Todo owner must be hubby or wifey')
+
+    now = datetime.now().isoformat()
+    old_key = todo_key(todo_date, todo_id)
+    if new_date == todo_date:
+        try:
+            updated = table.update_item(
+                Key=old_key,
+                UpdateExpression='SET #title = :title, updatedAt = :updated',
+                ConditionExpression='attribute_exists(PK) AND updatedAt = :previous',
+                ExpressionAttributeNames={'#title': 'title'},
+                ExpressionAttributeValues={
+                    ':title': title,
+                    ':updated': now,
+                    ':previous': todo['updatedAt']
+                },
+                ReturnValues='ALL_NEW'
+            )['Attributes']
+        except ClientError as error:
+            if error.response.get('Error', {}).get('Code') == 'ConditionalCheckFailedException':
+                raise TodoConflictError('This todo changed. Refresh and try again') from error
+            raise
+        return cors_response(200, {'todo': updated})
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    ist_now = datetime.now(ist)
+    is_same_day = new_date == ist_now.strftime('%Y-%m-%d')
+    override_used = is_same_day and (
+        ist_now.hour > TODO_OVERRIDE_CUTOFF_HOUR
+        or (ist_now.hour == TODO_OVERRIDE_CUTOFF_HOUR and ist_now.minute >= 0)
+    )
+    if override_used and override_pin != TODO_OVERRIDE_PIN:
+        raise TodoConflictError('Same-day todo targets cannot be moved after 11:00 AM IST')
+
+    moved = {
+        **todo,
+        **todo_key(new_date, todo_id),
+        'title': title,
+        'date': new_date,
+        'updatedAt': now
+    }
+    operations = [
+        reserve_todo_slot(new_date, todo['owner']),
+        {
+            'Update': {
+                'TableName': table.name,
+                'Key': todo_counter_key(todo_date, todo['owner']),
+                'UpdateExpression': 'SET #taskCount = #taskCount - :one',
+                'ConditionExpression': '#taskCount >= :one',
+                'ExpressionAttributeNames': {'#taskCount': 'taskCount'},
+                'ExpressionAttributeValues': {':one': {'N': '1'}}
+            }
+        },
+        {
+            'Put': {
+                'TableName': table.name,
+                'Item': serialize_item(moved),
+                'ConditionExpression': 'attribute_not_exists(PK) AND attribute_not_exists(SK)'
+            }
+        },
+        {
+            'Delete': {
+                'TableName': table.name,
+                'Key': {name: serializer.serialize(value) for name, value in old_key.items()},
+                'ConditionExpression': 'attribute_exists(PK) AND updatedAt = :previous',
+                'ExpressionAttributeValues': {':previous': serializer.serialize(todo['updatedAt'])}
+            }
+        }
+    ]
+    if override_used:
+        override_id = str(uuid.uuid4())
+        override_item = {
+            'PK': f'USER#{USER_ID}',
+            'SK': f'TODOOVERRIDE#{ist_now.strftime("%Y%m%d%H%M%S")}#{override_id}',
+            'overrideId': override_id,
+            'todoId': todo_id,
+            'title': title,
+            'owner': todo['owner'],
+            'date': new_date,
+            'durationDays': 1,
+            'createdAt': now
+        }
+        operations.append({
+            'Put': {
+                'TableName': table.name,
+                'Item': serialize_item(override_item)
+            }
+        })
+
+    transact_todo_write(
+        operations,
+        f'{todo["owner"].title()} already has {TODO_DAILY_LIMIT} tasks on that day, or this todo changed'
+    )
+    return cors_response(200, {'todo': moved})
+
 def update_todo(body):
     todo_date = validate_todo_date(body.get('date'))
     todo_id = validate_todo_id(body.get('todoId'))
@@ -1254,6 +1371,11 @@ def update_todo(body):
     if not todo:
         return cors_response(404, {'error': 'Todo not found'})
     duration = validate_todo_duration(todo.get('durationDays', 1))
+
+    if 'title' in body or 'newDate' in body:
+        title = validate_todo_title(body.get('title', todo.get('title')))
+        new_date = validate_todo_date(body.get('newDate', todo_date))
+        return update_todo_details(todo_date, todo_id, todo, title, new_date, body.get('overridePin'))
 
     if 'extendByDays' in body:
         if body['extendByDays'] != 1:
@@ -1371,6 +1493,8 @@ def delete_todo(body):
         return cors_response(404, {'error': 'Todo not found'})
     if existing.get('owner') != owner:
         raise ValueError('Todo owner does not match')
+    if body.get('balancedLifeExperience') is True and existing.get('balancedLifeExperience') is not True:
+        raise ValueError('This is not a Balanced Life experience Todo')
 
     operations = []
     for task_date in todo_dates(existing):

@@ -9,6 +9,11 @@ let balancedLifeManageKind = 'month';
 let balancedLifeManageDefinitions = { month: [], year: [] };
 let balancedLifeManageBaseline = { month: '[]', year: '[]' };
 let balancedLifeSaving = false;
+let balancedLifeTodosForMonth = [];
+let balancedLifeScheduleActivityId = null;
+let balancedLifeScheduleError = '';
+let balancedLifeScheduleDraft = { additions: [], removals: [] };
+let balancedLifeScheduleSaving = false;
 
 window.addEventListener('DOMContentLoaded', () => {
     ['pointerdown', 'keydown', 'input'].forEach(type => document.addEventListener(type, () => { if (!document.getElementById('balancedLifePage').hidden) refreshBalancedLifeLockTimer(); }));
@@ -19,6 +24,8 @@ window.addEventListener('DOMContentLoaded', () => {
     document.getElementById('lockBalancedLife').addEventListener('click', () => { void lockBalancedLife(); });
     document.getElementById('balancedLifePage').addEventListener('click', handleBalancedLifeClick);
     document.getElementById('balancedLifePage').addEventListener('input', refreshBalancedLifeLockTimer);
+    document.getElementById('balancedLifeScheduleSave').addEventListener('click', () => { void saveBalancedLifeSchedule(); });
+    document.getElementById('balancedLifeScheduleDiscard').addEventListener('click', discardBalancedLifeSchedule);
     document.getElementById('manageBalancedLife').addEventListener('click', openBalancedLifeManager);
     document.getElementById('closeBalancedLifeManage').addEventListener('click', closeBalancedLifeManager);
     document.getElementById('cancelBalancedLifeManage').addEventListener('click', closeBalancedLifeManager);
@@ -44,7 +51,7 @@ window.addEventListener('DOMContentLoaded', () => {
         }
     });
     window.addEventListener('beforeunload', event => {
-        if (!balancedLifeHasUnsavedTargets()) return;
+        if (!balancedLifeHasUnsavedTargets() && !hasBalancedLifeScheduleDraft()) return;
         event.preventDefault(); event.returnValue = '';
     });
 });
@@ -73,6 +80,10 @@ async function unlockBalancedLifePage(event) {
 function startBalancedLifeLockTimer() { clearTimeout(balancedLifeUnlockTimer); balancedLifeUnlockTimer = setTimeout(lockBalancedLife, 15 * 60 * 1000); }
 function refreshBalancedLifeLockTimer() { if (balancedLifePin) startBalancedLifeLockTimer(); }
 async function lockBalancedLife() {
+    if (hasBalancedLifeScheduleDraft()) {
+        if (!confirm('Your experience schedule has unsaved changes. Save them before locking?')) return;
+        if (!await saveBalancedLifeSchedule()) return;
+    }
     if (balancedLifeHasUnsavedTargets()) {
         if (confirm('You have unsaved target changes. Click OK to save them, or Cancel to stay on this page.')) {
             for (const kind of ['month', 'year']) {
@@ -83,7 +94,10 @@ async function lockBalancedLife() {
         } else return;
     }
     clearTimeout(balancedLifeUnlockTimer); balancedLifeUnlockTimer = null; balancedLifePin = null;
-    balancedLifeMonthlyData = null; balancedLifeAnnualData = null; closeBalancedLifeManager();
+    balancedLifeMonthlyData = null; balancedLifeAnnualData = null;
+    balancedLifeTodosForMonth = []; balancedLifeScheduleActivityId = null; balancedLifeScheduleError = '';
+    balancedLifeScheduleDraft = { additions: [], removals: [] };
+    closeBalancedLifeManager();
     document.getElementById('balancedLifePage').hidden = true; document.querySelector('.tabs').hidden = false;
     document.querySelectorAll('.tab-content').forEach(el => { el.hidden = false; el.classList.toggle('active', el.id === 'dashboard'); });
     document.querySelectorAll('.tab-btn').forEach(el => el.classList.toggle('active', el.dataset.tab === 'dashboard'));
@@ -94,7 +108,17 @@ async function loadBalancedLifePeriod(kind) {
     const result = await getBalancedLifePeriod(balancedLifePin, kind, period);
     if (result?.error) { showBalancedLifeMessage(kind, result.error); return false; }
     if (!result) return false;
-    if (kind === 'month') balancedLifeMonthlyData = result; else balancedLifeAnnualData = result;
+    if (kind === 'month') {
+        balancedLifeMonthlyData = result;
+        const todos = await getTodosForMonth(period);
+        if (!todos || todos.error || !Array.isArray(todos.todos)) {
+            balancedLifeTodosForMonth = [];
+            balancedLifeScheduleError = todos?.error || 'Could not load the Todo calendar.';
+        } else {
+            balancedLifeTodosForMonth = todos.todos;
+            balancedLifeScheduleError = '';
+        }
+    } else balancedLifeAnnualData = result;
     renderBalancedLife(); startBalancedLifeLockTimer(); return true;
 }
 function showBalancedLifeMessage(kind, message) {
@@ -112,7 +136,274 @@ function renderBalancedLife() {
         document.getElementById('balancedMonthlyActivities').innerHTML = list.map(item => renderBalancedLifeActivity(item, 'month', balancedLifeMonthlyData)).join('') || '<p class="balanced-life-summary">No targets for this month.</p>';
     }
     if (balancedLifeAnnualData) document.getElementById('balancedAnnualActivities').innerHTML = (balancedLifeAnnualData.activities || []).map(item => renderBalancedLifeActivity(item, 'year', balancedLifeAnnualData)).join('') || '<p class="balanced-life-summary">No goals for this year.</p>';
+    renderBalancedLifeScheduleCalendar();
     renderBalancedLifeHistory();
+}
+function selectBalancedLifeScheduleActivity(activityId) {
+    const activity = balancedLifeMonthlyData?.activities?.find(item =>
+        item.activityId === activityId && !item.archived
+    );
+    if (!activity || !balancedLifeMonthlyData.currentPeriod || balancedLifeScheduleError) return;
+
+    balancedLifeScheduleActivityId = activityId;
+    document.querySelectorAll('[data-balanced-schedule-activity]').forEach(button => {
+        const selected = button.dataset.balancedScheduleActivity === activityId;
+        button.classList.toggle('is-selected', selected);
+        button.setAttribute('aria-pressed', String(selected));
+        button.textContent = selected ? 'Selected · choose dates below' : 'Add to calendar';
+    });
+    const available = balancedLifeScheduleAvailable(activity);
+    setBalancedLifeScheduleStatus(
+        `“${activity.name}” selected. ${available} date${available === 1 ? '' : 's'} available. Click dates to add or remove, then save.`,
+        'ready'
+    );
+    renderBalancedLifeScheduleCalendar();
+    document.getElementById('balancedLifeScheduleCalendar').scrollIntoView({
+        behavior: 'smooth',
+        block: 'center'
+    });
+}
+function balancedLifeActivityForSchedule(todo) {
+    if (todo.balancedLifeActivityId) return todo.balancedLifeActivityId;
+    const title = todo.title?.trim().toLocaleLowerCase();
+    return balancedLifeMonthlyData?.activities?.find(activity =>
+        activity.name.trim().toLocaleLowerCase() === title
+    )?.activityId || null;
+}
+function balancedLifeScheduledTodos(activityId) {
+    return balancedLifeTodosForMonth.filter(todo =>
+        todo.balancedLifeExperience === true &&
+        balancedLifeActivityForSchedule(todo) === activityId
+    );
+}
+function balancedLifeScheduleAvailable(activity) {
+    const scheduled = balancedLifeScheduledTodos(activity.activityId);
+    const removedIds = new Set(balancedLifeScheduleDraft.removals.map(todo => todo.todoId));
+    const scheduledCount = scheduled.filter(todo => !removedIds.has(todo.todoId)).length;
+    const additions = balancedLifeScheduleDraft.additions.filter(item => item.activityId === activity.activityId).length;
+    const limit = Math.max(0, Number(activity.target || 0) - Number(activity.completed || 0));
+    return Math.max(0, limit - scheduledCount - additions);
+}
+function balancedLifeScheduleAdditionsWithinTarget() {
+    const additionsByActivity = new Map();
+    balancedLifeScheduleDraft.additions.forEach(item => {
+        additionsByActivity.set(item.activityId, (additionsByActivity.get(item.activityId) || 0) + 1);
+    });
+    for (const [activityId, additions] of additionsByActivity) {
+        const activity = balancedLifeMonthlyData?.activities?.find(item =>
+            item.activityId === activityId && !item.archived
+        );
+        if (!activity) return false;
+        const limit = Math.max(0, Number(activity.target || 0) - Number(activity.completed || 0));
+        if (balancedLifeScheduledTodos(activityId).length + additions > limit) return false;
+    }
+    return true;
+}
+function hasBalancedLifeScheduleDraft() {
+    return Boolean(balancedLifeScheduleDraft.additions.length || balancedLifeScheduleDraft.removals.length);
+}
+function setBalancedLifeScheduleStatus(message, state = 'info') {
+    const status = document.getElementById('balancedLifeScheduleStatus');
+    status.textContent = message;
+    status.dataset.state = state;
+}
+function updateBalancedLifeScheduleActions() {
+    const hasChanges = hasBalancedLifeScheduleDraft();
+    const save = document.getElementById('balancedLifeScheduleSave');
+    const discard = document.getElementById('balancedLifeScheduleDiscard');
+    save.hidden = !hasChanges;
+    discard.hidden = !hasChanges;
+    save.disabled = balancedLifeScheduleSaving || !hasChanges;
+    discard.disabled = balancedLifeScheduleSaving || !hasChanges;
+    save.textContent = `Save schedule${hasChanges ? ` (${balancedLifeScheduleDraft.additions.length + balancedLifeScheduleDraft.removals.length})` : ''}`;
+}
+function renderBalancedLifeScheduleCalendar() {
+    const calendar = document.getElementById('balancedLifeScheduleCalendar');
+    if (!calendar) return;
+
+    const [year, monthNumber] = balancedLifeMonth.split('-').map(Number);
+    const daysInMonth = new Date(year, monthNumber, 0).getDate();
+    const firstDayOffset = (new Date(year, monthNumber - 1, 1).getDay() + 6) % 7;
+    const currentMonth = balancedLifeLocalPeriod().month;
+    const isCurrentMonth = balancedLifeMonth === currentMonth && balancedLifeMonthlyData?.currentPeriod;
+    const selectedActivity = balancedLifeMonthlyData?.activities?.find(item =>
+        item.activityId === balancedLifeScheduleActivityId && !item.archived
+    );
+    const canEditSchedule = Boolean(isCurrentMonth && selectedActivity && !balancedLifeScheduleError && !balancedLifeScheduleSaving);
+    const status = document.getElementById('balancedLifeScheduleStatus');
+
+    document.getElementById('balancedLifeScheduleMonth').textContent = formatMonthDisplay(balancedLifeMonth);
+    if (balancedLifeScheduleError) {
+        status.textContent = `Todo calendar unavailable: ${balancedLifeScheduleError}`;
+        status.dataset.state = 'error';
+    } else if (!isCurrentMonth) {
+        status.textContent = 'Scheduled tasks are shown here. New experiences can only be added to the current month.';
+        status.dataset.state = 'info';
+    } else if (!selectedActivity && !hasBalancedLifeScheduleDraft()) {
+        status.textContent = 'Expand a monthly experience and choose “Add to calendar” to get started.';
+        status.dataset.state = 'info';
+    }
+
+    const todosByDate = new Map();
+    balancedLifeTodosForMonth.forEach(todo => {
+        if (todo.balancedLifeExperience !== true) return;
+        if (balancedLifeScheduleDraft.removals.some(removed => removed.todoId === todo.todoId)) return;
+        todoDatesForCalendar(todo, balancedLifeMonth).forEach(date => {
+            todosByDate.set(date, (todosByDate.get(date) || []).concat(todo));
+        });
+    });
+    balancedLifeScheduleDraft.additions.forEach(item => {
+        todosByDate.set(item.date, (todosByDate.get(item.date) || []).concat({
+            title: item.title,
+            owner: 'hubby',
+            date: item.date,
+            draft: true
+        }));
+    });
+    const cells = [];
+    for (let blank = 0; blank < firstDayOffset; blank += 1) {
+        cells.push('<div class="balanced-life-schedule-day is-empty" role="presentation"></div>');
+    }
+    for (let day = 1; day <= daysInMonth; day += 1) {
+        const date = `${balancedLifeMonth}-${String(day).padStart(2, '0')}`;
+        const tasks = todosByDate.get(date) || [];
+        const selectedSaved = selectedActivity && balancedLifeScheduledTodos(selectedActivity.activityId).some(todo => todo.date === date);
+        const selectedDraft = selectedActivity && balancedLifeScheduleDraft.additions.some(item =>
+            item.activityId === selectedActivity.activityId && item.date === date
+        );
+        const selectedRemoval = selectedActivity && balancedLifeScheduleDraft.removals.some(todo =>
+            balancedLifeActivityForSchedule(todo) === selectedActivity.activityId && todo.date === date
+        );
+        const canAdd = canEditSchedule && date >= getLocalDateString(new Date()) &&
+            !selectedSaved && !selectedDraft && balancedLifeScheduleAvailable(selectedActivity) > 0;
+        const canToggle = canEditSchedule && (selectedSaved || selectedDraft || selectedRemoval || canAdd);
+        const taskList = tasks.length
+            ? `<span class="balanced-life-schedule-day-todos">${tasks.map(todo =>
+                `<span class="balanced-life-schedule-todo ${todo.draft ? 'is-draft' : ''}"><strong>${todo.draft ? 'Unsaved' : 'Hubby'}</strong> · ${escapeHtml(todo.title)}</span>`
+            ).join('')}</span>`
+            : '';
+        cells.push(`<button type="button" class="balanced-life-schedule-day ${tasks.length ? 'has-todos' : ''}"
+            data-balanced-schedule-date="${date}" role="gridcell" aria-label="${escapeHtml(formatTodoDate(date))}, ${tasks.length} scheduled experiences${canToggle ? ', add or remove selected experience' : ''}"
+            ${canToggle ? '' : 'disabled'}><span class="balanced-life-schedule-day-number">${day}</span>${taskList}</button>`);
+    }
+    calendar.innerHTML = cells.join('');
+    updateBalancedLifeScheduleActions();
+}
+function scheduleBalancedLifeActivity(date) {
+    if (balancedLifeScheduleSaving) return;
+    const activity = balancedLifeMonthlyData?.activities?.find(item =>
+        item.activityId === balancedLifeScheduleActivityId && !item.archived
+    );
+    if (!activity || !balancedLifeMonthlyData?.currentPeriod ||
+        balancedLifeMonth !== balancedLifeLocalPeriod().month || balancedLifeScheduleError) return;
+    const savedTodo = balancedLifeScheduledTodos(activity.activityId).find(todo => todo.date === date);
+    const savedRemovalIndex = balancedLifeScheduleDraft.removals.findIndex(todo =>
+        todo.todoId === savedTodo?.todoId
+    );
+    if (savedRemovalIndex >= 0) {
+        balancedLifeScheduleDraft.removals.splice(savedRemovalIndex, 1);
+        setBalancedLifeScheduleStatus(`Kept “${activity.name}” on ${formatTodoDate(date)}. Save to keep your changes.`, 'draft');
+        renderBalancedLifeScheduleCalendar();
+        return;
+    }
+    if (savedTodo) {
+        balancedLifeScheduleDraft.removals.push(savedTodo);
+        setBalancedLifeScheduleStatus(`Removed “${activity.name}” from the calendar draft. Press Save to also remove its Hubby Todo.`, 'draft');
+        renderBalancedLifeScheduleCalendar();
+        return;
+    }
+
+    const draftIndex = balancedLifeScheduleDraft.additions.findIndex(item =>
+        item.activityId === activity.activityId && item.date === date
+    );
+    if (draftIndex >= 0) {
+        balancedLifeScheduleDraft.additions.splice(draftIndex, 1);
+        setBalancedLifeScheduleStatus(`Removed the unsaved “${activity.name}” date. No Hubby Todo was created.`, 'draft');
+        renderBalancedLifeScheduleCalendar();
+        return;
+    }
+
+    if (date < getLocalDateString(new Date())) return;
+    if (balancedLifeScheduleAvailable(activity) <= 0) {
+        setBalancedLifeScheduleStatus(`You’ve reached the available monthly target for “${activity.name}”. Remove a date or update the target before adding another.`, 'info');
+        return;
+    }
+    balancedLifeScheduleDraft.additions.push({
+        activityId: activity.activityId,
+        title: activity.name,
+        date
+    });
+    setBalancedLifeScheduleStatus(`Added “${activity.name}” to the draft for ${formatTodoDate(date)}. Press Save to create its Hubby Todo.`, 'draft');
+    renderBalancedLifeScheduleCalendar();
+}
+function discardBalancedLifeSchedule() {
+    if (balancedLifeScheduleSaving || !hasBalancedLifeScheduleDraft()) return;
+    balancedLifeScheduleDraft = { additions: [], removals: [] };
+    setBalancedLifeScheduleStatus('Unsaved experience schedule changes were discarded.', 'info');
+    renderBalancedLifeScheduleCalendar();
+}
+async function saveBalancedLifeSchedule() {
+    if (balancedLifeScheduleSaving || !hasBalancedLifeScheduleDraft()) return false;
+    balancedLifeScheduleSaving = true;
+    updateBalancedLifeScheduleActions();
+    setBalancedLifeScheduleStatus('Saving experience schedule…', 'saving');
+    try {
+        while (balancedLifeScheduleDraft.removals.length) {
+            const todo = balancedLifeScheduleDraft.removals[0];
+            const result = await deleteTodo({
+                todoId: todo.todoId,
+                date: todo.date,
+                owner: 'hubby',
+                balancedLifeExperience: true
+            });
+            if (!result || result.error) {
+                setBalancedLifeScheduleStatus('Could not remove a scheduled Hubby Todo. Your remaining changes are still unsaved.', 'error');
+                return false;
+            }
+            balancedLifeTodosForMonth = balancedLifeTodosForMonth.filter(item => item.todoId !== todo.todoId);
+            balancedLifeScheduleDraft.removals.shift();
+        }
+        if (!balancedLifeScheduleAdditionsWithinTarget()) {
+            setBalancedLifeScheduleStatus('Your remaining monthly target changed. Remove extra draft dates before saving.', 'error');
+            return false;
+        }
+        while (balancedLifeScheduleDraft.additions.length) {
+            const item = balancedLifeScheduleDraft.additions[0];
+            if (item.date < getLocalDateString(new Date())) {
+                setBalancedLifeScheduleStatus('A draft date has passed. Remove it before saving the remaining schedule.', 'error');
+                return false;
+            }
+            const todoData = {
+                title: item.title,
+                owner: 'hubby',
+                date: item.date,
+                durationDays: 1,
+                balancedLifeExperience: true,
+                balancedLifeActivityId: item.activityId
+            };
+            if (isSameDayAfterTodoCutoff(item.date)) {
+                const overridePin = window.prompt('Today is past 11:00 AM IST. Enter the override PIN:');
+                if (overridePin === null) {
+                    setBalancedLifeScheduleStatus('Save paused. Your remaining dates are still unsaved.', 'info');
+                    return false;
+                }
+                todoData.overridePin = overridePin;
+            }
+            const result = await addTodo(todoData);
+            if (!result?.todo) {
+                setBalancedLifeScheduleStatus('Could not save an experience to Hubby’s Todo. Your remaining changes are still unsaved.', 'error');
+                return false;
+            }
+            balancedLifeTodosForMonth.push(result.todo);
+            balancedLifeScheduleDraft.additions.shift();
+        }
+        setBalancedLifeScheduleStatus('Saved. Scheduled experiences are now in Hubby’s Todo.', 'saved');
+        return true;
+    } finally {
+        balancedLifeScheduleSaving = false;
+        updateBalancedLifeScheduleActions();
+        renderBalancedLifeScheduleCalendar();
+    }
 }
 function renderBalancedLifeHistory() {
     const list = document.getElementById('balancedLifeHistoryList');
@@ -136,6 +427,7 @@ function renderBalancedLifeActivity(item, kind, data) {
     const undoneEvents = new Set(activityEvents.filter(event => event.action === 'undo').map(event => event.undoesEventId));
     const undoableCompletions = activityEvents.filter(event => event.action === 'done' && !undoneEvents.has(event.eventId));
     const canEdit = data.currentPeriod && !item.archived;
+    const selectedForSchedule = kind === 'month' && balancedLifeScheduleActivityId === item.activityId;
     const detailsId = `balanced-${kind}-${item.period}-${item.activityId}`.replace(/[^a-zA-Z0-9_-]/g, '-');
     return `<article class="balanced-life-card balanced-life-card-compact ${item.archived ? 'is-archived' : ''}">
         <button type="button" class="balanced-life-card-toggle" aria-expanded="false" aria-controls="${detailsId}">
@@ -147,10 +439,22 @@ function renderBalancedLifeActivity(item, kind, data) {
         ${kind === 'month' && item.carryIn ? `<span class="balanced-life-carry">${item.carryIn} carried forward</span>` : ''}<progress max="100" value="${progress}" aria-label="${progress}% complete"></progress>
         <div class="balanced-life-card-actions"><button type="button" class="balanced-life-done" data-balanced-action="done" data-kind="${kind}" data-period="${item.period}" data-activity="${escapeHtml(item.activityId)}" ${remaining <= 0 || !canEdit ? 'disabled' : ''}>Done</button>
         ${undoableCompletions.map((completion, index) => `<button type="button" class="balanced-life-undo" data-balanced-action="undo" data-kind="${kind}" data-period="${item.period}" data-activity="${escapeHtml(item.activityId)}" data-event="${escapeHtml(completion.eventId)}">Undo${undoableCompletions.length > 1 ? ` ${index + 1}` : ''}</button>`).join('')}
-        ${canEdit ? `<button type="button" class="balanced-life-undo" data-balanced-action="adjust" data-kind="${kind}" data-period="${item.period}" data-activity="${escapeHtml(item.activityId)}" data-delta="-1" ${remaining <= 0 ? 'disabled' : ''} aria-label="Reduce remaining count">−</button><button type="button" class="balanced-life-undo" data-balanced-action="adjust" data-kind="${kind}" data-period="${item.period}" data-activity="${escapeHtml(item.activityId)}" data-delta="1" aria-label="Increase remaining count">＋</button>` : ''}</div>${item.archived ? '<small>Archived · historical record</small>' : ''}</div></article>`;
+        ${canEdit ? `<button type="button" class="balanced-life-undo" data-balanced-action="adjust" data-kind="${kind}" data-period="${item.period}" data-activity="${escapeHtml(item.activityId)}" data-delta="-1" ${remaining <= 0 ? 'disabled' : ''} aria-label="Reduce remaining count">−</button><button type="button" class="balanced-life-undo" data-balanced-action="adjust" data-kind="${kind}" data-period="${item.period}" data-activity="${escapeHtml(item.activityId)}" data-delta="1" aria-label="Increase remaining count">＋</button>` : ''}
+        ${kind === 'month' && canEdit && !balancedLifeScheduleError ? `<button type="button" class="balanced-life-plan-button ${selectedForSchedule ? 'is-selected' : ''}" data-balanced-schedule-activity="${escapeHtml(item.activityId)}" aria-pressed="${selectedForSchedule}">${selectedForSchedule ? 'Selected · choose dates below' : 'Add to calendar'}</button>` : ''}
+        </div>${item.archived ? '<small>Archived · historical record</small>' : ''}</div></article>`;
 }
 async function handleBalancedLifeClick(event) {
     refreshBalancedLifeLockTimer();
+    const scheduleActivity = event.target.closest('[data-balanced-schedule-activity]');
+    if (scheduleActivity) {
+        selectBalancedLifeScheduleActivity(scheduleActivity.dataset.balancedScheduleActivity);
+        return;
+    }
+    const scheduleDate = event.target.closest('[data-balanced-schedule-date]');
+    if (scheduleDate) {
+        await scheduleBalancedLifeActivity(scheduleDate.dataset.balancedScheduleDate);
+        return;
+    }
     const toggle = event.target.closest('.balanced-life-card-toggle');
     if (toggle) {
         const details = document.getElementById(toggle.getAttribute('aria-controls'));
@@ -161,7 +465,17 @@ async function handleBalancedLifeClick(event) {
     }
     const button = event.target.closest('[data-balanced-action],[data-balanced-shift]'); if (!button || !balancedLifePin) return;
     if (button.dataset.balancedShift) {
-        if (button.dataset.balancedShift === 'month') { const [year, month] = balancedLifeMonth.split('-').map(Number); const date = new Date(year, month - 1 + Number(button.dataset.offset), 1); balancedLifeMonth = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`; await loadBalancedLifePeriod('month'); }
+        if (button.dataset.balancedShift === 'month') {
+            if (hasBalancedLifeScheduleDraft()) {
+                setBalancedLifeScheduleStatus('Save or discard your draft before changing months.', 'info');
+                return;
+            }
+            const [year, month] = balancedLifeMonth.split('-').map(Number);
+            const date = new Date(year, month - 1 + Number(button.dataset.offset), 1);
+            balancedLifeMonth = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+            balancedLifeScheduleActivityId = null;
+            await loadBalancedLifePeriod('month');
+        }
         else { balancedLifeYear = String(Number(balancedLifeYear) + Number(button.dataset.offset)); await loadBalancedLifePeriod('year'); }
         return;
     }

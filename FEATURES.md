@@ -94,10 +94,12 @@
 - ✅ Add separate Driver tasks from the Salary - Driver category shortcut; Driver tasks do not affect salary transactions or household rewards
 - ✅ Choose today, a past date, or a future date; the calendar opens tasks for the selected day
 - ✅ Regular tasks can span 1–30 days, appear on each scheduled day, and track daily progress separately
-- ✅ Single-day tasks stay on their single day and can only be marked done or half done
+- ✅ Open single-day tasks can be renamed or moved to another date; moving preserves the task and atomically transfers its daily-cap slot
+- ✅ Single-day tasks can be completed or marked half done; half-done tasks keep their original record and offer an editable continuation on a chosen date
 - ✅ Multi-day tasks can be marked done for a day or completely finished early; open tasks can be extended one day at a time on the final scheduled day, up to 30 days
 - ✅ Single-day tasks can be open, half done, or completed; multi-day tasks have separate daily done and completely finished actions
-- ✅ Marking a task half done offers an editable continuation task on a chosen date; it is never carried forward automatically
+- ✅ Monthly Balanced Life experiences can be drafted on dates and saved as Hubby Todo tasks; saved dates are limited to the target minus manually completed experiences, and saved removals delete the matching Todo
+- ✅ Scheduling a Balanced Life experience does not change its target count; target completion is tracked separately
 - ✅ Optional, initially hidden checkpoints with up to 5 per task
 - ✅ Weekly repeat tasks can be assigned to any combination of weekdays and managed separately for Hubby and Wifey
 - ✅ On the repeat-task page, tasks due today are grouped above tasks scheduled for other days
